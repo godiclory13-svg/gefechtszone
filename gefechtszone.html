@@ -1441,10 +1441,24 @@ document.body.classList.toggle('pixel', PIXEL);
 const CylG = (rt, rb, h, seg) => PIXEL ? new THREE.BoxGeometry(Math.max(rt, rb) * 1.8, h, Math.max(rt, rb) * 1.8) : new THREE.CylinderGeometry(rt, rb, h, seg);
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
 renderer.domElement.id = 'game';
-renderer.setPixelRatio(Math.min(devicePixelRatio, 1.75));
+const RES_MAX = Math.min(devicePixelRatio, 1.75), RES_MIN = Math.min(RES_MAX, .8);
+let prCur = RES_MAX, prN = 0, prT = 0, prUp = 0, prLockT = 0;
+renderer.setPixelRatio(prCur);
+function autoRes(dtRaw) {
+  if (state !== 'play' || paused || document.hidden) { prN = 0; prT = 0; return; }
+  prLockT = Math.max(0, prLockT - dtRaw);
+  prN++; prT += dtRaw; if (prT < 2) return;
+  const fps = prN / prT; prN = 0; prT = 0;
+  let nx = prCur;
+  if (fps < 45 && prCur > RES_MIN) { nx = Math.max(RES_MIN, prCur - (fps < 30 ? .35 : .2)); prUp = 0; prLockT = 30; }
+  else if (fps > 57 && prCur < RES_MAX && prLockT <= 0) { if (++prUp >= 3) { nx = Math.min(RES_MAX, prCur + .15); prUp = 0; } }
+  else prUp = 0;
+  if (nx !== prCur) { prCur = nx; renderer.setPixelRatio(prCur); renderer.setSize(innerWidth, innerHeight); }
+}
 renderer.setSize(innerWidth, innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.autoUpdate = false; let shadowF = 0;
 renderer.outputEncoding = THREE.sRGBEncoding;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 document.body.prepend(renderer.domElement);
@@ -2002,7 +2016,31 @@ function updateClouds(dt) {
   for (const s of cloudGroup.children) { s.position.x += dt * 2.2; if (s.position.x > 280) s.position.x = -280; }
 }
 
+const LAMP_N = 4; let lampSrc = [], lampPool = [], lampT = 0;
+function lampPoolSetup() {
+  lampSrc = []; for (const L of lampPool) { L.visible = false; L.src = null; }
+  const ls = []; world.traverse(o => { if (o.isPointLight) ls.push(o); });
+  if (ls.length <= LAMP_N) return;
+  for (const l of ls) { l.updateMatrixWorld(true); lampSrc.push({ p: new THREE.Vector3().setFromMatrixPosition(l.matrixWorld), c: l.color.clone(), i: l.intensity, d: l.distance, dc: l.decay }); }
+  for (const l of ls) l.parent.remove(l);
+  while (lampPool.length < LAMP_N) { const L = new THREE.PointLight(0xffffff, 0, 24, 2); L.visible = false; scene.add(L); lampPool.push(L); }
+  for (const L of lampPool) L.visible = true;
+  lampT = 0;
+}
+function lampTick(dt) {
+  if (!lampSrc.length) return;
+  lampT -= dt;
+  if (lampT <= 0) {
+    lampT = .25; const c = camera.getWorldPosition(_lampV);
+    const near = lampSrc.map(l => [l, l.p.distanceToSquared(c)]).sort((a, b) => a[1] - b[1]).slice(0, LAMP_N).map(a => a[0]);
+    const free = lampPool.filter(L => !near.includes(L.src));
+    for (const l of near) if (!lampPool.some(L => L.src === l)) { const L = free.shift(); if (!L) break; L.src = l; L.position.copy(l.p); L.color.copy(l.c); L.distance = l.d; L.decay = l.dc; L.intensity = 0; }
+  }
+  for (const L of lampPool) if (L.src) L.intensity = Math.min(L.src.i, L.intensity + dt * L.src.i * 4);
+}
+const _lampV = new THREE.Vector3();
 function clearWorld() {
+  lampSrc = []; for (const L of lampPool) { L.visible = false; L.src = null; }
   seasonFlags.length = 0;
   world.traverse(o => { if (o.geometry) o.geometry.dispose(); });
   world.clear();
@@ -3181,16 +3219,17 @@ function FMat() {
 let DQ = null;
 const _imgId = new WeakMap(); let _imgN = 0;
 const imgId = t => { if (!t) return 0; const k = t.image || t; if (!_imgId.has(k)) _imgId.set(k, ++_imgN); return _imgId.get(k); };
-function batchStatic(cell = 40) {
+function batchStatic(cell = 60) {
   const skip = new Set(); for (const b of barrels) { if (b.mesh) skip.add(b.mesh); if (b.g) skip.add(b.g); }
+  for (const w of wonderAnim) if (w && w.o) skip.add(w.o); for (const f of seasonFlags) skip.add(f);
   const groups = new Map();
   for (const o of world.children) {
-    if (!o.isMesh || o.isInstancedMesh || o.children.length || skip.has(o) || !o.visible || o.userData.noBatch) continue;
-    const m = o.material; if (!m || Array.isArray(m) || !m.isMeshStandardMaterial || m.transparent || m.opacity < 1) continue;
+    if (!o.isMesh || o.isInstancedMesh || o.children.length || skip.has(o) || !o.visible || o.userData.noBatch || o.userData.batch) continue;
+    const m = o.material; if (!m || Array.isArray(m) || !(m.isMeshStandardMaterial || m.isMeshBasicMaterial) || m.transparent || m.opacity < 1) continue;
     const g = o.geometry; if (!g || !g.attributes.position || !g.attributes.normal || !g.attributes.uv || (g.morphAttributes && g.morphAttributes.position)) continue;
     o.updateMatrixWorld(true);
     const px = o.matrixWorld.elements[12], pz = o.matrixWorld.elements[14], mp = m.map;
-    const key = [Math.floor(px / cell), Math.floor(pz / cell), imgId(mp), imgId(m.bumpMap), m.color.getHex(), m.emissive.getHex(), m.emissiveIntensity, m.roughness, m.metalness, m.bumpScale, m.side, m.alphaTest, mp ? mp.wrapS + '/' + mp.wrapT + '/' + mp.magFilter + '/' + mp.minFilter : '', o.castShadow, o.receiveShadow, m.flatShading, m.vertexColors].join('|');
+    const key = [Math.floor(px / cell), Math.floor(pz / cell), m.type, imgId(mp), imgId(m.bumpMap), m.vertexColors ? m.color.getHex() : 'vc', m.emissive ? m.emissive.getHex() : '', m.emissiveIntensity, m.roughness, m.metalness, m.bumpScale, m.side, m.alphaTest, mp ? mp.wrapS + '/' + mp.wrapT + '/' + mp.magFilter + '/' + mp.minFilter : '', o.castShadow, o.receiveShadow, m.flatShading, m.vertexColors].join('|');
     let G = groups.get(key); if (!G) groups.set(key, G = []); G.push(o);
   }
   let made = 0; const v = new THREE.Vector3(), nm = new THREE.Matrix3(), uvm = new THREE.Matrix3(), u3 = new THREE.Vector3();
@@ -3198,19 +3237,20 @@ function batchStatic(cell = 40) {
   for (const L of groups.values()) {
     if (L.length < 2) continue;
     let n = 0; for (const o of L) n += o.geometry.index ? o.geometry.index.count : o.geometry.attributes.position.count;
-    const PA = new Float32Array(n * 3), NA = new Float32Array(n * 3), UA = new Float32Array(n * 2); let k = 0;
+    const PA = new Float32Array(n * 3), NA = new Float32Array(n * 3), UA = new Float32Array(n * 2), CA = !L[0].material.vertexColors ? new Float32Array(n * 3) : null; let k = 0;
     for (const o of L) {
       const g = o.geometry, idx = g.index, pa = g.attributes.position, na = g.attributes.normal, ua = g.attributes.uv, mp = o.material.map || o.material.bumpMap;
-      nm.getNormalMatrix(o.matrixWorld); if (mp) { mp.updateMatrix(); uvm.copy(mp.matrix); } else uvm.identity();
+      nm.getNormalMatrix(o.matrixWorld); if (mp) { mp.updateMatrix(); uvm.copy(mp.matrix); } else uvm.identity(); const oc = o.material.color;
       for (let t = 0, cnt = idx ? idx.count : pa.count; t < cnt; t++, k++) {
         const i = idx ? idx.getX(t) : t;
         v.fromBufferAttribute(pa, i).applyMatrix4(o.matrixWorld); PA[k * 3] = v.x; PA[k * 3 + 1] = v.y; PA[k * 3 + 2] = v.z;
         v.fromBufferAttribute(na, i).applyMatrix3(nm).normalize(); NA[k * 3] = v.x; NA[k * 3 + 1] = v.y; NA[k * 3 + 2] = v.z;
         u3.set(ua.getX(i), ua.getY(i), 1).applyMatrix3(uvm); UA[k * 2] = u3.x; UA[k * 2 + 1] = u3.y;
+        if (CA) { CA[k * 3] = oc.r; CA[k * 3 + 1] = oc.g; CA[k * 3 + 2] = oc.b; }
       }
     }
-    const bg = new THREE.BufferGeometry(); bg.setAttribute('position', new THREE.BufferAttribute(PA, 3)); bg.setAttribute('normal', new THREE.BufferAttribute(NA, 3)); bg.setAttribute('uv', new THREE.BufferAttribute(UA, 2)); bg.computeBoundingSphere();
-    const m0 = L[0].material, mm = m0.clone();
+    const bg = new THREE.BufferGeometry(); bg.setAttribute('position', new THREE.BufferAttribute(PA, 3)); bg.setAttribute('normal', new THREE.BufferAttribute(NA, 3)); bg.setAttribute('uv', new THREE.BufferAttribute(UA, 2)); if (CA) bg.setAttribute('color', new THREE.BufferAttribute(CA, 3)); bg.computeBoundingSphere();
+    const m0 = L[0].material, mm = m0.clone(); if (CA) { mm.vertexColors = true; mm.color.setRGB(1, 1, 1); }
     if (m0.map) mm.map = flatTex(m0.map);
     if (m0.bumpMap) mm.bumpMap = m0.map && m0.bumpMap.image === m0.map.image ? mm.map : flatTex(m0.bumpMap);
     const M = new THREE.Mesh(bg, mm); M.castShadow = L[0].castShadow; M.receiveShadow = L[0].receiveShadow; M.raycast = () => {}; M.userData.batch = true; world.add(M);
@@ -3404,6 +3444,7 @@ function buildLevel(li, tutorialMode) {
   buildScenery(T.ring, L.theme);
   if (tutorialMode) buildTutorialProps();
   else if (!mp) for (let i = 0; i < L.crates; i++) spawnLootCrate(srand);
+  batchStatic(); lampPoolSetup();
 }
 
 /* ---------- Beutekisten ---------- */
@@ -8870,80 +8911,99 @@ const r2 = v => Math.round(v * 100) / 100;
 /* ---------- Netz-Raum per Einladungslink (PeerJS, läuft auch auf GitHub) ----------
    Der Ersteller ist der Host. Alle schicken ihren Zustand an den Host, der Host verteilt die Liste an alle. */
 mpOk = true; mpStatus = 'ok';
-const NET_LIB = 'https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js', NET_PRE = 'gefechtszone-pvp-', NET_MAX = 8;
+const NET_LIB = 'https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js', NET_MAX = 8;
+// Alle senden über einen öffentlichen MQTT-Server (WebSocket). Der erste Buchstabe des Codes sagt, welcher Server.
+const NET_BROKERS = ['wss://broker.hivemq.com:8884/mqtt', 'wss://broker.emqx.io:8084/mqtt', 'wss://test.mosquitto.org:8081'];
+const NET_A = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 let netLib = null, netLobby = null, netBusy = false, netMsg = '', netJoinCode = '';
 function netLoad() {
-  if (window.Peer) return Promise.resolve();
+  if (window.mqtt && window.mqtt.connect) return Promise.resolve();
   if (!netLib) netLib = new Promise((res, rej) => { const sc = document.createElement('script'); sc.src = NET_LIB; sc.onload = res; sc.onerror = () => { netLib = null; rej({ code: 'lib' }); }; document.head.appendChild(sc); });
   return netLib;
 }
-function netNewCode() { const a = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; let c = ''; for (let i = 0; i < 5; i++) c += a[Math.random() * a.length | 0]; return c; }
+function netNewCode(b) { let c; do { c = ''; for (let i = 0; i < 5; i++) c += NET_A[Math.random() * NET_A.length | 0]; } while (NET_A.indexOf(c[0]) % NET_BROKERS.length !== b); return c; }
+function netBrokerOf(code) { return Math.max(0, NET_A.indexOf(code[0])) % NET_BROKERS.length; }
 function netClean(n) { return String(n || '').replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 16) || 'Spieler'; }
 function netLink(code) { return location.href.split('#')[0].split('?')[0] + '#pvp=' + code; }
 function netRoom(code, host, map) {
   return new Promise(async (resolve, reject) => {
     try { await netLoad(); } catch (e) { reject(e); return; }
-    const pid = NET_PRE + code.toLowerCase();
-    let peer;
-    try { peer = host ? new Peer(pid, { debug: 0 }) : new Peer({ debug: 0 }); } catch (e) { reject({ code: 'peer' }); return; }
-    const R = { code, host, map: map | 0, peer, conns: {}, list: {}, seen: {}, me: null, myPr: {}, cbs: [], last: new Set(), closed: false, started: false, onDrop: null };
-    let opened = false;
-    const fail = c => { if (!opened) { opened = true; clearTimeout(to); try { peer.destroy(); } catch (e) {} reject({ code: c }); } else R.drop(c); };
-    const to = setTimeout(() => fail('timeout'), 15000);
-    R.peers = () => Object.keys(R.list).map(id => { const e = R.list[id]; mpNames['n:' + id] = netClean(e.n); return { peer: id, by: 'n:' + id, kind: 'viewer', isMe: id === R.me, sameTab: id === R.me, presence: (e.pr && typeof e.pr === 'object') ? e.pr : {} }; });
+    const me = Math.random().toString(36).slice(2, 12), base = 'gefechtszone/v1/' + code + '/';
+    const will = host ? { topic: base + 'info', payload: '', retain: true, qos: 0 } : { topic: base + 'bye', payload: me, retain: false, qos: 0 };
+    let cl;
+    try { cl = window.mqtt.connect(NET_BROKERS[netBrokerOf(code)], { clientId: 'gz_' + me, clean: true, connectTimeout: 8000, reconnectPeriod: 2000, keepalive: 20, will }); }
+    catch (e) { reject({ code: 'timeout' }); return; }
+    const R = { code, host, map: map | 0, cl, list: {}, seen: {}, me, myPr: {}, cbs: [], last: new Set([me]), closed: false, onDrop: null, offT: 0 };
+    R.list[me] = { n: myName(), pr: {} };
+    let opened = false, gotInfo = false;
+    const fail = c => { if (!opened) { opened = true; clearTimeout(to); R.closed = true; clearInterval(R.iv); try { cl.end(true); } catch (e) {} reject({ code: c }); } else R.drop(c); };
+    const to = setTimeout(() => fail(gotInfo || host ? 'timeout' : 'peer-unavailable'), host ? 12000 : 14000);
+    R.peers = () => Object.keys(R.list).map(id => { const e = R.list[id]; mpNames['n:' + id] = netClean(e.n); return { peer: id, by: 'n:' + id, kind: 'viewer', isMe: id === me, sameTab: id === me, presence: (e.pr && typeof e.pr === 'object') ? e.pr : {} }; });
     R.emit = () => {
       const now = new Set(Object.keys(R.list)), left = [...R.last].filter(id => !now.has(id)).map(id => ({ peer: id }));
       const changed = left.length || [...now].some(id => !R.last.has(id)); R.last = now;
       if (!changed) return; const ps = R.peers(); R.cbs.forEach(f => { try { f({ peers: ps, left }); } catch (e) {} }); renderMpIfOpen(true);
     };
     R.onPeers = fn => { R.cbs.push(fn); };
-    R.presence = pr => { R.myPr = pr || {}; if (R.me && R.list[R.me]) { R.list[R.me].pr = R.myPr; R.list[R.me].n = myName(); } return Promise.resolve(); };
+    R.presence = pr => { R.myPr = pr || {}; R.list[me] = { n: myName(), pr: R.myPr }; return Promise.resolve(); };
     R.tick = () => {
       if (R.closed) return;
-      if (host) {
-        const t = Date.now();
-        for (const id in R.conns) if (t - (R.seen[id] || t) > 9000) { try { R.conns[id].close(); } catch (e) {} delete R.conns[id]; delete R.list[id]; }
-        R.emit();
-        const msg = { t: 's', m: R.map, l: R.list };
-        for (const id in R.conns) { const c = R.conns[id]; if (c.open) try { c.send(msg); } catch (e) {} }
-      } else { const c = R.conns.h; if (c && c.open) try { c.send({ t: 'p', n: myName(), pr: R.myPr }); } catch (e) {} }
+      const t = Date.now();
+      for (const id in R.seen) if (t - R.seen[id] > 7000) { delete R.seen[id]; delete R.list[id]; }
+      R.emit();
+      if (cl.connected) { R.offT = 0; try { cl.publish(base + 'p/' + me, JSON.stringify({ n: myName(), pr: R.myPr }), { qos: 0 }); } catch (e) {} }
+      else if (opened && (R.offT = R.offT || t) && t - R.offT > 15000) R.drop('network');
     };
-    R.iv = setInterval(R.tick, 50);
-    R.leave = () => { if (!R.closed) { R.closed = true; clearInterval(R.iv); try { peer.destroy(); } catch (e) {} } return Promise.resolve(); };
+    R.leave = () => {
+      if (R.closed) return Promise.resolve(); R.closed = true; clearInterval(R.iv);
+      try { if (cl.connected) { if (host) cl.publish(base + 'info', '', { retain: true, qos: 0 }); else cl.publish(base + 'bye', me, { qos: 0 }); } } catch (e) {}
+      setTimeout(() => { try { cl.end(); } catch (e) {} }, 300);
+      return Promise.resolve();
+    };
     R.drop = c => { if (R.closed) return; R.leave(); if (R.onDrop) R.onDrop(c); };
-    peer.on('error', e => fail(e && e.type || 'err'));
-    peer.on('disconnected', () => { if (!R.closed) try { peer.reconnect(); } catch (e) {} });
-    peer.on('open', id => {
-      R.me = id; R.list[id] = { n: myName(), pr: {} }; R.last = new Set([id]);
-      if (host) {
-        opened = true; clearTimeout(to); resolve(R);
-        peer.on('connection', c => {
-          c.on('open', () => {
-            if (Object.keys(R.conns).length >= NET_MAX - 1) { try { c.send({ t: 'full' }); } catch (e) {} setTimeout(() => c.close(), 300); return; }
-            R.conns[c.peer] = c; R.seen[c.peer] = Date.now(); R.list[c.peer] = { n: 'Spieler', pr: {} }; R.emit();
-          });
-          c.on('data', d => { if (!d || d.t !== 'p' || !R.conns[c.peer]) return; R.seen[c.peer] = Date.now(); const old = R.list[c.peer], nn = netClean(d.n), pr = (d.pr && typeof d.pr === 'object') ? d.pr : {}; R.list[c.peer] = { n: nn, pr }; if (old.n !== nn || !!(old.pr && old.pr.v) !== !!pr.v) renderMpIfOpen(true); });
-          c.on('close', () => { delete R.conns[c.peer]; delete R.list[c.peer]; R.emit(); });
-        });
-      } else {
-        const c = peer.connect(pid, { reliable: true, serialization: 'json' }); R.conns.h = c;
-        c.on('data', d => {
-          if (!d) return;
-          if (d.t === 'full') { fail('full'); return; }
-          if (d.t !== 's' || !d.l || typeof d.l !== 'object') return;
-          const mine = R.list[R.me]; R.list = {}; for (const k in d.l) if (k !== R.me && d.l[k]) R.list[k] = d.l[k]; R.list[R.me] = mine || { n: myName(), pr: R.myPr };
-          R.map = clamp(d.m | 0, 0, 4);
-          if (!opened) { opened = true; clearTimeout(to); resolve(R); }
-          R.emit();
-        });
-        c.on('close', () => fail('host'));
-        c.on('error', () => fail('conn'));
+    cl.on('message', (topic, buf) => {
+      if (R.closed || !topic.startsWith(base) || !buf || buf.length > 32000) return;
+      const sub = topic.slice(base.length), txt = buf.toString();
+      if (sub === 'info') {
+        if (!txt) { if (!host && gotInfo) R.drop('host'); return; }
+        let d; try { d = JSON.parse(txt); } catch (e) { return; }
+        if (host) { if (!opened && d.o !== me) fail('unavailable-id'); return; }
+        gotInfo = true; R.map = clamp((d && d.m) | 0, 0, 4);
+        if (!opened) setTimeout(() => {
+          if (opened) return;
+          if (Object.keys(R.list).length > NET_MAX) { fail('full'); return; }
+          opened = true; clearTimeout(to); resolve(R);
+        }, 1200);
+      } else if (sub === 'bye') { if (txt !== me && R.list[txt]) { delete R.list[txt]; delete R.seen[txt]; R.emit(); } }
+      else if (sub.startsWith('p/')) {
+        const id = sub.slice(2); if (id === me || !/^[a-z0-9]{4,16}$/.test(id)) return;
+        let d; try { d = JSON.parse(txt); } catch (e) { return; }
+        if (!d || typeof d !== 'object') return;
+        const old = R.list[id], nn = netClean(d.n), pr = (d.pr && typeof d.pr === 'object') ? d.pr : {};
+        if (!old && Object.keys(R.list).length >= NET_MAX) return;
+        R.list[id] = { n: nn, pr }; R.seen[id] = Date.now();
+        if (!old) R.emit(); else if (old.n !== nn || !!(old.pr && old.pr.v) !== !!pr.v) renderMpIfOpen(true);
       }
     });
+    let first = true;
+    cl.on('connect', () => {
+      cl.subscribe([base + 'info', base + 'bye', base + 'p/+'], { qos: 0 }, err => {
+        if (err) { fail('timeout'); return; }
+        if (!first) { if (host) cl.publish(base + 'info', JSON.stringify({ m: R.map, o: me }), { retain: true, qos: 0 }); return; }
+        first = false;
+        if (host) setTimeout(() => {
+          if (opened) return;
+          cl.publish(base + 'info', JSON.stringify({ m: R.map, o: me }), { retain: true, qos: 0 });
+          opened = true; clearTimeout(to); resolve(R);
+        }, 900);
+      });
+    });
+    cl.on('error', () => { if (!opened) fail('timeout'); });
+    R.iv = setInterval(R.tick, 66);
   });
 }
 function netErrText(c) {
-  return ({ 'peer-unavailable': 'Raum nicht gefunden. Code prüfen oder der Ersteller hat den Raum geschlossen.', timeout: 'Keine Verbindung. Firmen-Netz oder Firewall blockiert vielleicht. Anderes Netz versuchen.', full: 'Raum ist voll (' + NET_MAX + ' Spieler).', lib: 'Mehrspieler-Bibliothek konnte nicht geladen werden. Internet prüfen.', host: 'Der Ersteller hat den Raum verlassen.', network: 'Netzwerkfehler. Nochmal versuchen.', 'browser-incompatible': 'Dein Browser unterstützt das nicht. Chrome oder Edge nehmen.' })[c] || 'Verbindung fehlgeschlagen (' + c + '). Nochmal versuchen.';
+  return ({ 'peer-unavailable': 'Raum nicht gefunden. Code prüfen oder der Ersteller hat den Raum geschlossen.', timeout: 'Keine Verbindung zum Mehrspieler-Server. Internet prüfen oder später nochmal versuchen.', full: 'Raum ist voll (' + NET_MAX + ' Spieler).', lib: 'Mehrspieler-Bibliothek konnte nicht geladen werden. Internet prüfen.', host: 'Der Ersteller hat den Raum verlassen.', network: 'Verbindung verloren. Nochmal beitreten.', 'browser-incompatible': 'Dein Browser unterstützt das nicht. Chrome oder Edge nehmen.' })[c] || 'Verbindung fehlgeschlagen (' + c + '). Nochmal versuchen.';
 }
 function netOnDrop(R) {
   R.onDrop = c => {
@@ -8954,10 +9014,14 @@ function netOnDrop(R) {
 }
 async function netCreate() {
   if (netBusy) return; netBusy = true; netMsg = ''; renderMp();
-  for (let i = 0; i < 3; i++) {
-    try { const R = await netRoom(netNewCode(), true, mpMapIdx); netOnDrop(R); netLobby = R; break; }
-    catch (e) { if (e.code !== 'unavailable-id' || i === 2) { netMsg = netErrText(e.code); break; } }
+  let ok = false, last = 'timeout';
+  for (let b = 0; b < NET_BROKERS.length && !ok; b++) {
+    for (let i = 0; i < 2 && !ok; i++) {
+      try { const R = await netRoom(netNewCode(b), true, mpMapIdx); netOnDrop(R); netLobby = R; ok = true; }
+      catch (e) { last = e.code; if (e.code === 'lib') b = 99; if (e.code !== 'unavailable-id') break; }
+    }
   }
+  if (!ok) netMsg = netErrText(last);
   netBusy = false; renderMpIfOpen(true);
 }
 function netStart() {
@@ -9747,11 +9811,17 @@ function applyCloud(d) {
 }
 // Neueste Version zuerst. Bei jedem Update oben einen Eintrag ergänzen.
 const PATCH = [
+  { v: 83, d: '07.12.2026', t: 'Mehr FPS', c: '#5aff8a', l: [
+    ['gear', 'Welt', 'Feste Teile zusammengefasst · weniger Zeichenaufrufe'],
+    ['star', 'Lampen', 'Nur die 4 nächsten Lampen leuchten aktiv'],
+    ['gun', 'Auto', 'Auflösung passt sich automatisch an die FPS an'],
+    ['shield', 'Schatten', 'Schatten halb so oft berechnet · gleiche Optik'] ] },
   { v: 82, d: '07.12.2026', t: 'PvP per Einladung', c: '#ff6a4a', l: [
     ['people', 'Raum', 'Mehrspieler-Tab · Raum erstellen · 5-Zeichen-Code'],
     ['star', 'Link', 'Link kopieren und schicken · Kollegen klicken und sind drin'],
     ['gun', 'PvP', 'Bis 8 Spieler · Erster mit 20 Abschüssen'],
     ['shield', 'GitHub', 'Läuft jetzt auch auf GitHub · kein Claude nötig'],
+    ['gear', 'Netz', 'Verbindung über Server · klappt auch im Firmen-Netz'],
     ['skull', 'Koop', 'Koop-Modus entfernt'] ] },
   { v: 81, d: '07.12.2026', t: 'Koop-Modus', c: '#6ee07a', l: [
     ['people', 'Koop', 'Mit Kollegen gegen alle Wellen'],
@@ -9908,7 +9978,8 @@ function pollPad(dt) {
 addEventListener('gamepadconnected', () => { if (state !== 'play') toast('Controller verbunden'); });
 function frame(now) {
   requestAnimationFrame(frame);
-  const dt = clamp((now - last) / 1000, 0, .05); last = now;
+  const dtRaw = (now - last) / 1000, dt = clamp(dtRaw, 0, .05); last = now;
+  if (dtRaw > 0 && dtRaw < 1) autoRes(dtRaw);
   pollPad(dt);
   if (state === 'play' && mp) mpUpdate(dt);
   if (state === 'play' && (!paused || mp)) {
@@ -9925,8 +9996,9 @@ function frame(now) {
   } else if (state !== 'play') {
     updateLoot(dt); updateFx(dt); updateParts(dt);
   }
-  updateWeather(dt); updateClouds(dt); animSkins(dt);
+  updateWeather(dt); updateClouds(dt); animSkins(dt); lampTick(dt);
   updateCamera(state === 'play' && paused ? 0 : dt);
+  if ((++shadowF & 1) || state !== 'play') renderer.shadowMap.needsUpdate = true;
   renderer.render(scene, camera);
 }
 applySkins();
