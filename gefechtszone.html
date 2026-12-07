@@ -4290,7 +4290,7 @@ function explode(pos, radius, maxDmg, small, src) {
   const d = pos.distanceTo(P); sfx.boom(d, small);
   shake = Math.min(2, shake + Math.max(0, (small ? .7 : 1.6) - d / 25));
   if (maxDmg <= 0) return;
-  if (src === 'nade' && mp) mpAreaHits(pos, radius, maxDmg);
+  if (src === 'nade' && mp && !mpCoop) mpAreaHits(pos, radius, maxDmg);
   for (const e of enemies) {
     if (e.dead) continue;
     const de = e.pos.clone().setY(e.pos.y + 1).distanceTo(pos);
@@ -4684,7 +4684,7 @@ function shootables() {
   if (dummy) list.push(dummy.group);
   for (const t of targets) if (!t.down) list.push(t.face);
   for (const e of enemies) if (!e.dead) list.push(e.h.group);
-  if (mp) for (const id in mpAvatars) if (!mpAvatars[id].dead) list.push(mpAvatars[id].group);
+  if (mp && !mpCoop) for (const id in mpAvatars) if (!mpAvatars[id].dead) list.push(mpAvatars[id].group);
   return list;
 }
 function findTag(o) {
@@ -5680,10 +5680,11 @@ function spawnEnemy(type, x, z, waveNo) {
   if (T.fly) h.group.position.y += 3;
   if (T.mini) { e.mini = T.name.toUpperCase(); bossLag = 1; bossIntro(e.mini, 'MINI-BOSS', 'SCHWACHSTELLE · ' + T.weak, Math.round(maxHp), '#ff4a2a'); sfx.wave(); }
   if (T.giant) { e.bSlam = 2.5; bossIntro(T.name.toUpperCase(), 'RIESE', 'SCHWACHSTELLE · NACKEN', Math.round(maxHp), '#ff7a3a'); feed(T.name + ' naht · V: Seil · F: Klingen in den Nacken'); sfx.wave(); shake = Math.min(2, shake + .6); }
-  h.group.userData.enemy = e; enemies.push(e);
+  h.group.userData.enemy = e; e.nid = ++coNid; enemies.push(e);
   fxSprite(glowTex, T.accent, new V3(x, 1, z), { add: true, s0: 3, s1: .5, life: .5 });
 }
 function damageEnemy(e, d, head, explosive) {
+  if (e.ghost) { if (d > 0 && !e.dead) { const c = coDmg[e.nid] || (coDmg[e.nid] = { d: 0, h: 0, x: 0 }); c.d += d; if (head) c.h = 1; if (explosive) c.x = 1; e.flash = 1; } return; }
   if (d > 3) e.hitK = Math.min(1, (e.hitK || 0) + .55 + (head ? .35 : 0) + (explosive ? .4 : 0));
   if (e.dead) return;
   if (MUT === 'heads' && !head && !explosive) return; if (MUT === 'glass') d *= 1.5;
@@ -5701,6 +5702,7 @@ function damageEnemy(e, d, head, explosive) {
     streakN = runTime - streakT < 3.2 ? streakN + 1 : 1; streakT = runTime;
     if (head) { centerPop('KOPFTREFFER'); sfx.headshot(); }
     if (streakN >= 2) { centerPop(streakN >= 5 ? 'UNAUFHALTSAM ×' + streakN : ['', '', 'DOPPELABSCHUSS', 'DREIFACH', 'VIERFACH'][streakN], '#ff7a3a'); addScore(50 * streakN); }
+    if (coBy) mpPush({ t: 'x', id: e.nid, by: coBy, p: Math.round(e.T.pts * (head ? 1.5 : 1)), hd: head ? 1 : 0 });
     e.dead = true; kills++; if (head) headshots++; if (AB.vamp) heal(15); if (MUT === 'vamp') heal(12);
     if (AB.adren) { actCd = Math.max(0, actCd - 2); dashCd = Math.max(0, dashCd - 1); }
     if (head && AB.headh && inv[cur] && WDEF[cur].mag) inv[cur].mag = Math.min(WDEF[cur].mag, inv[cur].mag + Math.ceil(WDEF[cur].mag * .25));
@@ -5743,6 +5745,7 @@ function enemyFire(e, dist) {
   const m = new THREE.Mesh(shotGeo, new THREE.MeshBasicMaterial({ color: T.accent })); m.scale.set(1, 1, T.laser ? 8 : 4);
   m.position.copy(from); m.lookAt(from.clone().add(v)); m.raycast = () => {}; dyn.add(m);
   shots.push({ m, v, life: 3, dmg: T.dmg * D().dmg * .9, src: e.pos.clone() });
+  if (mp && mpCoop && coHost) { const k = dist / T.proj; coShots.push({ i: ++coShotId, a: [r2(from.x), r2(from.y), r2(from.z)], b: [r2(from.x + v.x * k), r2(from.y + v.y * k), r2(from.z + v.z * k)] }); if (coShots.length > 8) coShots.shift(); }
   fxSprite(glowTex, T.accent, from, { add: true, s0: .9, s1: .2, life: .08 });
   sfx.enemyShot(dist, e.type);
 }
@@ -5853,6 +5856,7 @@ function updateEnemy(e, dt) {
     if (!e.removed) { dyn.remove(g); dyn.remove(e.bar); if (e.laser) dyn.remove(e.laser); e.removed = true; }
     return;
   }
+  if (e.ghost) { coGhostTick(e, dt); return; }
   if (e.burn > 0) { e.burn -= dt; damageEnemy(e, 22 * dt, false, false); if (e.dead) return; if (Math.random() < dt * 8) sparks(e.pos.clone().setY(e.pos.y + 1.2 * T.scale), 0xff7a20, 2, 1.5); }
   if (e.frozen) { e.flash = Math.max(0, e.flash - dt * 6); e.mat.emissive.setRGB(e.flash * .9, e.flash * .3, e.flash * .1); if (e.T.giant) e.hp = Math.min(e.maxHp, e.hp + dt * 40); e.pos.y = terrainH(e.pos.x, e.pos.z); return; }
   const dx = P.x - e.pos.x, dz = P.z - e.pos.z, dist = Math.hypot(dx, dz) || .001;
@@ -5989,7 +5993,8 @@ function updateShots(dt) {
     for (let k = 0; k < steps && s.life > 0; k++) {
       s.m.position.addScaledVector(s.v, dt / steps);
       const p = s.m.position;
-      if (Math.hypot(p.x - P.x, p.z - P.z) < .45 && p.y > P.y && p.y < P.y + PH) { hurtPlayer(s.dmg, s.src); s.life = 0; }
+      if (mp && mpCoop && coHost && coShotHitsAvatar(s, p)) s.life = 0;
+      else if (Math.hypot(p.x - P.x, p.z - P.z) < .45 && p.y > P.y && p.y < P.y + PH) { hurtPlayer(s.dmg, s.src); s.life = 0; }
       else if (p.y < terrainH(p.x, p.z) || hitSolid(p.x, p.y, p.z, .02, .02)) {
         sparks(p, 0xff7a30, 4, 2); s.life = 0;
         for (const b of barrels) if (!b.exploded && b.mesh.position.distanceTo(p) < .7) { b.hp -= s.dmg; if (b.hp <= 0) explodeBarrel(b); }
@@ -6061,6 +6066,7 @@ function updatePickups(dt) {
    ========================================================= */
 let dmgFlash = 0, moved = 0, jumps = 0, sprintTime = 0, aimTime = 0, lookAccum = 0;
 function hurtPlayer(d, src) {
+  if (coTgt) { mpPush({ t: 'h', to: coTgt, dm: Math.round(d), sp: src ? [r2(src.x), r2(src.y), r2(src.z)] : null }); return; }
   if (gearOn('vest')) d *= .8;
   if (state !== 'play' || (mp && mpDead) || invT > 0 || MODE() === 'parkour') return;
   if (comboN > 0) comboT *= .6;
@@ -6099,6 +6105,7 @@ function hookTarget() {
 }
 function fireHook() {
   if (state !== 'play' || paused || hook.cd > 0 || hook.on || MODE() === 'zombie') return;
+  if (!AB.hook && !AB.gas && !tutorial && !enemies.some(e => !e.dead && (e.T.giant || e.chBoss))) { if (!fireHook.tip || runTime - fireHook.tip > 4) { fireHook.tip = runTime; feed('Seil gesperrt · Fähigkeit „Seilwerfer“ freischalten'); } return; }
   const o = camera.getWorldPosition(new V3()), dir = camera.getWorldDirection(new V3());
   hookRay.set(o, dir); hookRay.far = 60;
   const hs = hookRay.intersectObjects(solidMeshes.concat([ground]), false);
@@ -6989,7 +6996,7 @@ function centerPop(txt, col) {
   clearTimeout(popTimer); popTimer = setTimeout(() => el.style.opacity = 0, 1100);
 }
 function updateWaves(dt) {
-  if (mp) return;
+  if (mp && !(mpCoop && coHost)) return;
   if (MODE() === 'time') return updateArena(dt);
   if (MODE() === 'parkour') return updateParkour(dt);
   spawnFromQueue(dt); updateEvents(dt);
@@ -7142,11 +7149,11 @@ function updateHud() {
   $('vig').style.opacity = Math.max(dmgFlash, (1 - hp / 100) * .6);
   $('score').firstChild.nodeValue = score;
   const L = LEVELS[levelIdx], alive = enemies.filter(e => !e.dead).length + spawnQueue.length;
-  $('lvlName').textContent = mp ? 'Mehrspieler · ' + L.name : tutorial ? 'Training' : L.name + ' · ' + (L.modeName || D().name);
+  $('lvlName').textContent = mp ? (mpCoop ? 'Koop · ' : 'Mehrspieler · ') + L.name : tutorial ? 'Training' : L.name + ' · ' + (L.modeName || D().name);
   const md = MODE();
   if (!mp && !tutorial && md === 'time' && wave > 0) $('waveInfo').textContent = `⏱ ${Math.floor(modeT / 60)}:${String(Math.floor(modeT % 60)).padStart(2, '0')} · Abschüsse ${kills}`;
   else if (!mp && !tutorial && md === 'gungame') $('waveInfo').textContent = `Welle ${Math.max(1, wave)} / ${GG.length} · ${WDEF[GG[Math.min(ggIdx, GG.length - 1)]].name} · Gegner ${enemies.filter(e => !e.dead).length + spawnQueue.length}`;
-  else $('waveInfo').textContent = mp ? `Abschüsse ${mpKills} / ${MP_WIN} · Tode ${mpDeaths}` : tutorial ? 'Tutorial' : wave === 0 ? 'Bereit machen …' : `Welle ${wave}${L.waves === Infinity ? '' : ' / ' + L.waves} · Gegner ${alive}`;
+  else $('waveInfo').textContent = mp && mpCoop ? `Koop · Welle ${coHost ? wave : coSnap ? coSnap.w : 0}${LEVELS[levelIdx] && LEVELS[levelIdx].waves !== Infinity ? ' / ' + LEVELS[levelIdx].waves : ''} · Gegner ${alive} · Team ${1 + Object.keys(mpAvatars).length}` : mp ? `Abschüsse ${mpKills} / ${MP_WIN} · Tode ${mpDeaths}` : tutorial ? 'Tutorial' : wave === 0 ? 'Bereit machen …' : `Welle ${wave}${L.waves === Infinity ? '' : ' / ' + L.waves} · Gegner ${alive}`;
   $('viewTag').hidden = true;
   drawRadar();
   mpScoreboard();
@@ -7436,6 +7443,7 @@ function die() {
 }
 function endScreen(win, fromTutorial) {
   state = 'done'; if (locked) document.exitPointerLock();
+  if (mp && mpCoop) { coLastRoom = mpRoomName; if (coHost) { coDone = 1; mpSend(); setTimeout(() => { if (state !== 'play' && mp) mpLeave(); }, 5000); } else mpLeave(); }
   $('pause').hidden = true; $('prompt').hidden = true;
   if (fromTutorial) {
     $('doneTitle').textContent = 'Tutorial geschafft';
@@ -7462,16 +7470,17 @@ function endScreen(win, fromTutorial) {
   $('doneStats').innerHTML = statsHtml(); lbAfterRun('doneLb');
   $('btnNext').hidden = false; $('btnNext').textContent = CL && CL.camp != null ? (CL.camp + 1 < CAMP_N ? 'Nächstes Level' : 'Alle Level geschafft') : 'Nächste Karte'; $('btnNext').dataset.next = 'rand';
   playRewards($('doneXp'), awardCoins(true));
+  if (coLastRoom) { $('btnNext').hidden = true; $('doneTitle').textContent = 'Koop geschafft'; }
   $('done').hidden = false;
 }
 $('btnNext').onclick = () => { $('done').hidden = true; const L = LEVELS[levelIdx]; if (tutorial || (L && L.camp != null)) { startCamp(tutorial ? campProg().u - 1 : L.camp + 1); return; } startMode((L && L.mode) || 'rand'); };
-$('btnRetry').onclick = () => startLevel(levelIdx, tutorial);
+$('btnRetry').onclick = () => { if (coLastRoom) { const r = coLastRoom; coLastRoom = ''; $('done').hidden = true; if (mp) mpLeave(); mpJoin(r); return; } startLevel(levelIdx, tutorial); };
 $('btnMenu1').onclick = $('btnMenu2').onclick = () => toMenu();
 function toMenu() {
   evReset();
   if (camera.far !== 420) { camera.far = 420; camera.updateProjectionMatrix(); skyMesh.scale.setScalar(1); }
   Object.assign(WDEF.pi, PI0);
-  if (mp) mpLeave();
+  if (mp) mpLeave(); coLastRoom = '';
   if (mpLobby) mpLobby.presence({ where: 'menu' }).catch(() => {});
   state = 'menu'; paused = false; tutorial = false;
   if (locked) document.exitPointerLock();
@@ -8497,6 +8506,7 @@ const ABILITIES = [
   { id: 'wall', name: 'Wandlauf', rar: 'epic', ico: 'wall', desc: 'W an einer Wand: laufen · Leertaste: Wandsprung' },
   { id: 'aero', name: 'Luftakrobat', rar: 'epic', ico: 'glide', desc: '+30 % Schaden in der Luft' },
   { id: 'adren', name: 'Adrenalin', rar: 'epic', ico: 'star', desc: 'Abschüsse: aktive Fähigkeit −2 s' },
+  { id: 'hook', name: 'Seilwerfer', rar: 'rare', ico: 'hook', desc: 'V halten: Seil schiessen, zum Ziel ziehen' },
   { id: 'gas', name: 'Gasreserve', rar: 'epic', ico: 'gas', desc: 'Seil ohne Abklingzeit, zieht stärker' },
   { id: 'triple', name: 'Dreifachsprung', rar: 'legendary', ico: 'wings', desc: 'Zwei Sprünge in der Luft' },
   { id: 'pound', name: 'Erdstampfer', rar: 'legendary', ico: 'pound', desc: 'C in der Luft: Sturz mit Schockwelle', key: 'C' },
@@ -8864,6 +8874,103 @@ const r2 = v => Math.round(v * 100) / 100;
     renderMpIfOpen(true);
   } catch (e) { mpStatus = 'off'; renderMpIfOpen(true); }
 })();
+/* ---------- Koop: wer zuerst im Raum ist, steuert die Gegner ---------- */
+let mpCoop = false, coHost = false, coRole = '', coJt = 0, coDone = 0, coTgt = null, coBy = null, coNid = 0, coGhosts = {}, coDmg = {};
+let coSendT = 0, coHostPeer = null, coSnap = null, coLastRoom = '', coShotId = 0, coShots = [], coLastShot = 0, coWait = 0;
+function coOnStart(li) {
+  P.copy(mpSpawnPoint());
+  banner('Koop', LEVELS[li].name + ' · Zusammen alle Wellen schaffen');
+  if (mpLobby) mpLobby.presence({ where: mpRoomName }).catch(() => {});
+}
+function coSnapshot() {
+  const e = [];
+  for (const x of enemies) { if (x.dead || x.removed || x.ghost || e.length >= 48) continue; e.push([x.nid, x.type, Math.round(x.pos.x * 10), Math.round(x.pos.y * 10), Math.round(x.pos.z * 10), Math.round(x.h.group.rotation.y * 100), Math.max(1, Math.round(x.hp / x.maxHp * 100))]); }
+  return { w: wave, wb: waveBreak > 0 ? Math.ceil(waveBreak) : 0, done: coDone, e, s: coShots.slice(-8) };
+}
+function coShotHitsAvatar(s, p) {
+  for (const id in mpAvatars) {
+    const a = mpAvatars[id]; if (a.dead) continue; const ap = a.group.position;
+    if (Math.hypot(p.x - ap.x, p.z - ap.z) < .45 && p.y > ap.y && p.y < ap.y + PH) { mpPush({ t: 'h', to: a.peer, dm: Math.round(s.dmg), sp: [r2(s.src.x), r2(s.src.y), r2(s.src.z)] }); return true; }
+  }
+  return false;
+}
+function coEnemyTick(e, dt) {
+  if (!(mp && mpCoop && coHost) || e.dead || e.ghost) { updateEnemy(e, dt); return; }
+  let ba = null, bd = mpDead ? 1e9 : Math.hypot(P.x - e.pos.x, P.z - e.pos.z);
+  for (const id in mpAvatars) { const a = mpAvatars[id]; if (a.dead) continue; const ap = a.group.position, d = Math.hypot(ap.x - e.pos.x, ap.z - e.pos.z); if (d < bd - 1) { bd = d; ba = a; } }
+  if (!ba) { updateEnemy(e, dt); return; }
+  const sp = P.clone(), sv = vel.clone(); P.copy(ba.group.position); vel.set(0, 0, 0); coTgt = ba.peer;
+  try { updateEnemy(e, dt); } finally { P.copy(sp); vel.copy(sv); coTgt = null; }
+}
+function coGhostTick(e, dt) {
+  const g = e.h.group;
+  if (e.tp) {
+    const prev = g.position.clone(); g.position.lerp(e.tp, Math.min(1, dt * 10));
+    let dy = (e.ty || 0) - g.rotation.y; dy = Math.atan2(Math.sin(dy), Math.cos(dy)); g.rotation.y += dy * Math.min(1, dt * 10);
+    const sp = prev.distanceTo(g.position) / Math.max(dt, 1e-3); e.walk += dt * Math.min(sp, 12) * 2.4;
+    if (e.h.legL && e.h.legR) { e.h.legL.rotation.x = Math.sin(e.walk) * .6; e.h.legR.rotation.x = -Math.sin(e.walk) * .6; }
+  }
+  if (e.T.zombie && e.h.armL && e.h.armR) { e.h.armL.rotation.set(-1.45, 0, .1); e.h.armR.rotation.set(-1.5, 0, -.1); }
+  e.flash = Math.max(0, e.flash - dt * 6); e.mat.emissive.setRGB(e.flash * .9, e.flash * .3, e.flash * .1);
+}
+function coEvent(p, ev) {
+  if (ev.t === 'd' && coHost) {
+    const e = enemies.find(x => x.nid === num(ev.id) && !x.dead && !x.ghost); if (!e) return;
+    coBy = p.peer; try { damageEnemy(e, clamp(num(ev.dm), 0, 5000), !!ev.h, !!ev.x); } finally { coBy = null; }
+  } else if (ev.t === 'x' && ev.by === mpMe && !coHost) {
+    kills++; if (ev.hd) headshots++; const pts = clamp(num(ev.p), 0, 5000); addScore(pts); hitMarker('kill'); sfx.kill(); chProgress('kills'); feed('Abschuss +' + pts);
+  }
+}
+function coBecomeHost() {
+  const was = coRole; coHost = true; coRole = 'host';
+  for (const e of enemies) if (e.ghost) { e.ghost = false; e.goal = null; e.stT = 0; e.hp = Math.max(1, e.maxHp * (e.snapHp || 1)); e.cd = rnd(1, 2); }
+  coGhosts = {};
+  if (coSnap) { wave = coSnap.w || 0; waveActive = wave > 0 && !coSnap.wb; waveBreak = coSnap.wb || (wave > 0 ? 0 : 3); spawnQueue = []; }
+  if (was === 'client') feed('Du steuerst jetzt die Gegner');
+}
+function coBecomeClient() {
+  coHost = false; coRole = 'client';
+  for (const e of enemies) if (!e.ghost && !e.dead) e.dead = true;
+  spawnQueue = []; waveBreak = 0; $('nextIn').textContent = '';
+}
+function coApplySnap(co) {
+  coSnap = { w: num(co.w), wb: num(co.wb) };
+  if (co.done && state === 'play') { levelCleared = true; endScreen(true); return; }
+  $('nextIn').textContent = coSnap.wb > 0 ? 'Nächste Welle in ' + coSnap.wb + ' s' : '';
+  const seen = new Set();
+  if (Array.isArray(co.e)) for (const r of co.e) {
+    if (!Array.isArray(r) || typeof r[1] !== 'string' || !ETYPES[r[1]]) continue;
+    const id = num(r[0]); seen.add(id);
+    const x = clamp(num(r[2]) / 10, -400, 400), y = clamp(num(r[3]) / 10, -50, 200), z = clamp(num(r[4]) / 10, -400, 400);
+    let e = coGhosts[id];
+    if (!e) { spawnEnemy(r[1], x, z, 1); e = enemies[enemies.length - 1]; e.ghost = true; e.nid = id; e.pos.set(x, y, z); e.tp = new V3(x, y, z); coGhosts[id] = e; }
+    e.tp.set(x, y, z); e.ty = num(r[5]) / 100; e.snapHp = clamp(num(r[6]), 1, 100) / 100; e.hp = e.maxHp * e.snapHp;
+  }
+  for (const id in coGhosts) if (!seen.has(+id)) {
+    const e = coGhosts[id]; delete coGhosts[id];
+    if (!e.dead) { e.dead = true; explode(e.pos.clone().setY(e.pos.y + 1.2 * e.T.scale), 0, 0, true); breakEnemy(e); if (Math.random() < .4) dropPickup(e.pos, 'ammo'); }
+  }
+  if (Array.isArray(co.s)) for (const sh of co.s) {
+    if (!sh || num(sh.i) <= coLastShot || !Array.isArray(sh.a) || !Array.isArray(sh.b)) continue;
+    coLastShot = num(sh.i); const A = vec(sh.a), B = vec(sh.b); tracer(A, B, 0xff5a30); sfx.enemyShot(A.distanceTo(P), 'soldier');
+  }
+}
+function coUpdate(dt) {
+  if (!mpMe) return;
+  let host = mpMe, hjt = coJt, hostPr = null;
+  for (const id in mpAvatars) { const pr = mpAvatars[id].pr, jt = pr ? num(pr.jt) : 0; if (!jt) continue; if (jt < hjt || (jt === hjt && id < host)) { host = id; hjt = jt; hostPr = pr; } }
+  if (host !== coHostPeer) { coLastShot = 0; coHostPeer = host; }
+  coWait -= dt;
+  if (host === mpMe) { if (coRole !== 'host' && coWait <= 0) coBecomeHost(); }
+  else if (coRole !== 'client') coBecomeClient();
+  if (coRole === 'client' && hostPr && hostPr.co) coApplySnap(hostPr.co);
+  if (state !== 'play') return;
+  if ((coSendT -= dt) <= 0) {
+    coSendT = 1 / 15;
+    if (!coHost) { for (const id in coDmg) { const c = coDmg[id]; if (c.d > 0) mpPush({ t: 'd', id: +id, dm: Math.round(c.d * 10) / 10, h: c.h, x: c.x }); } coDmg = {}; }
+    mpSend();
+  }
+}
 async function mpResolveNames(ids) {
   if (!mpUser || !mpUser.profiles) return;
   const need = [...new Set(ids.filter(id => id && !(id in mpNames)))]; if (!need.length) return;
@@ -8875,6 +8982,7 @@ function mpPeerByLabel(label) { return mpRoom ? mpRoom.peers().find(p => p.peer 
 function whereText(w) {
   if (typeof w !== 'string' || w === 'menu') return 'im Menü';
   if (w === 'solo') return 'spielt allein';
+  if (w.startsWith('coop-')) { const L = LEVELS[+w.split('-')[1]]; return 'im Koop' + (L ? ': ' + L.name : ''); }
   if (w.startsWith('pvp-')) { const L = LEVELS[+w.split('-')[1]]; return 'im Match' + (L ? ': ' + L.name : ''); }
   return '';
 }
@@ -8891,32 +8999,34 @@ function renderMp() {
   }
   if (!mpOk) { el.innerHTML = '<div class="why">Verbinde mit dem Mehrspieler-Dienst …</div>'; return; }
   const peers = mpLobby.peers(), matches = {};
-  for (const p of peers) { const w = p.presence && p.presence.where; if (typeof w === 'string' && /^pvp-\d$/.test(w)) (matches[w] = matches[w] || []).push(p); }
+  for (const p of peers) { const w = p.presence && p.presence.where; if (typeof w === 'string' && /^(pvp|coop)-\d$/.test(w)) (matches[w] = matches[w] || []).push(p); }
   el.innerHTML = `
-    <div class="why">Jeder gegen jeden mit deinen Kollegen. Wer zuerst ${MP_WIN} Abschüsse hat, gewinnt die Runde. Alle Waffen sind freigeschaltet, und die anderen sehen deine Skins. Halte <kbd>Tab</kbd> für die Rangliste.</div>
+    <div class="why"><b>Koop:</b> Zusammen gegen alle Wellen. <b>PvP:</b> Jeder gegen jeden mit deinen Kollegen. Wer zuerst ${MP_WIN} Abschüsse hat, gewinnt die Runde. Alle Waffen sind freigeschaltet, und die anderen sehen deine Skins. Halte <kbd>Tab</kbd> für die Rangliste.</div>
     <div class="sect">Gerade online (${peers.length})</div>
     <div class="plist">${peers.map(p => `<div class="pl"><span class="dot ${typeof p.presence.where === 'string' && p.presence.where.startsWith('pvp-') ? 'on' : ''}"></span><span>${esc(mpName(p))}${p.isMe && p.sameTab ? ' <em class="stg">du</em>' : ''}</span><span class="pw">${esc(whereText(p.presence.where))}</span></div>`).join('')}</div>
     <div class="sect">Laufende Matches</div>
-    <div class="plist">${Object.keys(matches).length ? Object.entries(matches).map(([w, ps]) => `<div class="pl"><span>${esc(LEVELS[+w.split('-')[1]].name)}</span><span class="pw">${ps.length} ${ps.length === 1 ? 'Spieler' : 'Spieler'}</span><button class="primary sm" data-join="${w}">Beitreten</button></div>`).join('') : '<div class="why">Gerade läuft kein Match. Starte eins, deine Kollegen sehen es hier.</div>'}</div>
+    <div class="plist">${Object.keys(matches).length ? Object.entries(matches).map(([w, ps]) => `<div class="pl"><span>${w.startsWith('coop') ? 'Koop · ' : 'PvP · '}${esc(LEVELS[+w.split('-')[1]].name)}</span><span class="pw">${ps.length} ${ps.length === 1 ? 'Spieler' : 'Spieler'}</span><button class="primary sm" data-join="${w}">Beitreten</button></div>`).join('') : '<div class="why">Gerade läuft kein Match. Starte eins, deine Kollegen sehen es hier.</div>'}</div>
     <div class="sect">Neues Match · Karte wählen</div>
     <div class="seg mapseg">${LEVELS.slice(0, 5).map((L, i) => `<button data-map="${i}" class="${i === mpMapIdx ? 'sel' : ''}">${L.name}</button>`).join('')}</div>
-    <div class="actions"><button class="primary" id="mpStart">Match starten</button></div>
+    <div class="actions"><button class="primary" id="mpCoopGo">Koop starten</button><button class="primary" id="mpStart">PvP starten</button></div>
     <div class="why" id="mpErr"></div>`;
   el.querySelectorAll('[data-map]').forEach(b => b.onclick = () => { mpMapIdx = +b.dataset.map; renderMp(); });
   el.querySelectorAll('[data-join]').forEach(b => b.onclick = () => mpJoin(b.dataset.join));
   $('mpStart').onclick = () => mpJoin('pvp-' + mpMapIdx);
+  $('mpCoopGo').onclick = () => mpJoin('coop-' + mpMapIdx);
 }
 async function mpJoin(name) {
-  if (!mpOk || !/^pvp-\d$/.test(name)) return;
+  if (!mpOk || !/^(pvp|coop)-\d$/.test(name)) return;
   initAudio(); if (AC && AC.state === 'suspended') AC.resume();
   lock();
   try { mpRoom = await mpLobby.join(name); }
   catch (e) { const er = $('mpErr'); if (er) er.textContent = 'Beitreten hat nicht geklappt (' + (e && e.code || 'Fehler') + '). Versuch es gleich nochmal.'; return; }
-  mpRoomName = name; mp = true; mpSeen = {}; mpKills = 0; mpDeaths = 0; mpEp = 0; mpDead = false; mpLastAttacker = null; mpWinT = 0; mpEv = [];
+  mpRoomName = name; mp = true; mpCoop = name.startsWith('coop'); coJt = Date.now(); coHost = false; coRole = ''; coHostPeer = null; coGhosts = {}; coDmg = {}; coDone = 0; coShots = []; coLastShot = 0; coSnap = null; coWait = 1.5; mpSeen = {}; mpKills = 0; mpDeaths = 0; mpEp = 0; mpDead = false; mpLastAttacker = null; mpWinT = 0; mpEv = [];
   mpRoom.onPeers(ch => { for (const p of ch.left) mpRemoveAvatar(p.peer); mpResolveNames(ch.peers.map(p => p.by)); });
   startLevel(+name.split('-')[1], false);
 }
 function mpOnStart(li) {
+  if (mpCoop) { coOnStart(li); return; }
   waveBreak = 0; spawnQueue = [];
   inv.sg = { mag: WDEF.sg.mag, res: WDEF.sg.res }; inv.sr = { mag: WDEF.sr.mag, res: WDEF.sr.res };
   grenades = 2; armor = 0;
@@ -8927,9 +9037,10 @@ function mpOnStart(li) {
 function mpLeave() {
   if (mpRoom) mpRoom.leave().catch(() => {});
   for (const id in mpAvatars) mpRemoveAvatar(id);
-  mpRoom = null; mp = false; mpDead = false; mpRoomName = '';
+  mpRoom = null; mp = false; mpDead = false; mpRoomName = ''; mpCoop = false; coHost = false; coRole = ''; coTgt = null; coGhosts = {}; coDmg = {};
 }
 function mpSpawnPoint() {
+  if (mpCoop) { const al = Object.values(mpAvatars).filter(a => !a.dead), b = al.length ? al[Math.random() * al.length | 0].group.position : SPAWN; for (let i = 0; i < 24; i++) { const x = b.x + rnd(-4, 4), z = b.z + rnd(-4, 4), y = terrainH(x, z); if (!hitSolid(x, y + .1, z, .6, 1.9)) return new V3(x, y, z); } return SPAWN.clone(); }
   let best = null, bd = -1;
   for (let i = 0; i < 50; i++) {
     const x = rnd(-52, 52), z = rnd(-52, 52), y = terrainH(x, z);
@@ -8939,12 +9050,12 @@ function mpSpawnPoint() {
   }
   return best || SPAWN.clone();
 }
-function mpPush(ev) { ev.i = ++mpEvId; mpEv.push(ev); if (mpEv.length > 14) mpEv.shift(); }
+function mpPush(ev) { ev.i = ++mpEvId; mpEv.push(ev); if (mpEv.length > (mpCoop ? 30 : 14)) mpEv.shift(); }
 function mpSend() {
   if (!mpRoom) return;
   mpRoom.presence({
     v: 1, p: [r2(P.x), r2(P.y), r2(P.z)], r: [r2(yaw), r2(pitch)], w: cur, st: mpDead ? 'dead' : 'alive',
-    k: mpKills, d: mpDeaths, ep: mpEp, sk: { w: pass.equip.w, c: pass.equip.c, tr: pass.equip.tr }, ev: mpEv
+    k: mpKills, d: mpDeaths, ep: mpEp, sk: { w: pass.equip.w, c: pass.equip.c, tr: pass.equip.tr }, ev: mpEv, jt: coJt, co: mpCoop && coHost ? coSnapshot() : null
   }).catch(() => {});
 }
 function mpMakeAvatar(p) {
@@ -8990,7 +9101,8 @@ function mpHandleEvent(p, a, ev) {
     tracer(A, B, a.tracer || 0xffe0a0); fxSprite(flashTex, 0xffffff, A, { add: true, s0: .5, s1: .2, life: .06 });
     mpSfxRemote(ev.w, A.distanceTo(P)); a.lastShotT = runTime;
   } else if (ev.t === 'h' && ev.to === mpMe && !mpDead && state === 'play') {
-    mpLastAttacker = p.peer; hurtPlayer(clamp(num(ev.dm), 0, 200), a.group.position);
+    mpLastAttacker = mpCoop ? null : p.peer; hurtPlayer(clamp(num(ev.dm), 0, 200), mpCoop && Array.isArray(ev.sp) ? vec(ev.sp) : a.group.position);
+  } else if (ev.t === 'k' && mpCoop) { feed(mpName(p) + ' ist gefallen');
   } else if (ev.t === 'k') {
     const killer = ev.by === mpMe ? 'Du' : ev.by ? mpName(mpPeerByLabel(ev.by)) : null;
     feed(killer ? `${killer} ✕ ${mpName(p)}` : `${mpName(p)} hat sich selbst erwischt`);
@@ -9000,7 +9112,7 @@ function mpHandleEvent(p, a, ev) {
     grenadesLive.push({ m, v: vec(ev.v), fuse: 2.2, remote: true });
   } else if (ev.t === 'b') {
     const b = barrels[num(ev.i2) | 0]; if (b && !b.exploded) explodeBarrel(b, true);
-  }
+  } else if (mpCoop && (ev.t === 'd' || ev.t === 'x')) coEvent(p, ev);
 }
 function mpAreaHits(pos, radius, maxDmg) {
   for (const id in mpAvatars) {
@@ -9036,7 +9148,7 @@ function mpUpdate(dt) {
     mpApplySkin(a, pr.sk); mpDrawTag(a, mpName(p));
     const np = vec(pr.p); if (a.fresh || a.group.position.distanceTo(np) > 8) a.group.position.copy(np); a.fresh = false;
     a.tp.copy(np); a.ty = num(pr.r && pr.r[0]); a.tpitch = clamp(num(pr.r && pr.r[1]), -1.5, 1.5);
-    a.dead = pr.st === 'dead'; a.k = num(pr.k); a.d = num(pr.d); a.ep = num(pr.ep); a.p = p;
+    a.dead = pr.st === 'dead'; a.k = num(pr.k); a.d = num(pr.d); a.ep = num(pr.ep); a.p = p; a.pr = pr;
     const evs = Array.isArray(pr.ev) ? pr.ev.filter(e => e && typeof e.i === 'number') : [];
     if (!(p.peer in mpSeen)) mpSeen[p.peer] = evs.reduce((m, e) => Math.max(m, e.i), 0);
     let last = mpSeen[p.peer];
@@ -9053,6 +9165,7 @@ function mpUpdate(dt) {
     a.walk += dt * sp * 1.6; a.h.legL.rotation.x = Math.sin(a.walk) * .7 * Math.min(1, sp / 4); a.h.legR.rotation.x = -a.h.legL.rotation.x;
     g.rotation.x = a.dead ? Math.min(Math.PI / 2, g.rotation.x + dt * 4) : 0;
   }
+  if (mpCoop) { coUpdate(dt); return; }
   // Runden: höchste Runde übernehmen, Sieger erkennen
   for (const id in mpAvatars) if (mpAvatars[id].ep > mpEp) { mpEp = mpAvatars[id].ep; mpKills = 0; mpDeaths = 0; mpWinT = 0; }
   if (mpWinT > 0) {
@@ -9114,6 +9227,7 @@ const ICONS = {
   fist: { p: { a: '#ff6a3a', b: '#4a1408', c: '#ffd23a' }, r: ['..........', '.bbbbbbb..', 'baabababb.', 'baabababab', 'baaaaaaaab', 'baaaaaaab.', '.baaaaab..', '..baaab...', '..bcccb...', '..bbbbb...'] },
   magnet: { p: { a: '#ff4a4a', b: '#3a0a0a', c: '#e8e8e8' }, r: ['.bbb..bbb.', '.bcb..bcb.', '.bab..bab.', '.bab..bab.', '.babbbbab.', '.baaaaaab.', '..baaaab..', '...bbbb...', '..........', '..........'] },
   wall: { p: { a: '#b0b8c0', b: '#3a4048', c: '#ffd23a' }, r: ['bbbbbbbbbb', 'baabaaabab', 'bbbbbbbbbb', 'abaaabaaab', 'bbbbbbbbbb', 'baabaaabab', 'bbbbbbbbbb', 'abaaabaaab', 'bbbbbbbbbb', '.c.c.c.c.c'] },
+  hook: { p: { b: '#c8d0d8', c: '#d8a25a' }, r: ['......bbb.', '.....b...b', '......b..b', '.......bb.', '......c...', '.....c....', '....c.....', '...c......', '..c.......', '.c........'] },
   gas: { p: { a: '#9aa4ae', b: '#2a3038', c: '#e8f4ff' }, r: ['...bbbb...', '....bb....', '..bbbbbb..', '.baaaaaab.', '.bacaaaab.', '.bacaaaab.', '.baaaaaab.', '.baaaaaab.', '.bbbbbbbb.', '.c..c..c..'] },
   target: { p: { a: '#ffffff', b: '#c62828', c: '#ffffff' }, r: ['...bbbb...', '..baaaab..', '.babbbbab.', 'babaaaabab', 'babaabaab.', 'babaabaab.', 'babaaaabab', '.babbbbab.', '..baaaab..', '...bbbb...'] }
 };
@@ -9249,6 +9363,7 @@ const MODES = [
   { k: 'knife', ico: 'knife', short: 'Messer', name: 'Messer-Arena', desc: 'Nur Nahkampf · schneller und stärker.' },
   { k: 'daily', ico: 'star', short: 'Täglich', name: 'Tagesherausforderung', get desc() { const D0 = dailyDef(); return (MODES.find(m => m.k === D0.base) || {}).name + ' · Mutator ' + D0.mut.name + ' · gleiche Karte für alle'; } },
   { k: 'tut', ico: 'target', short: 'Training', name: 'Training', desc: 'Steuerung lernen.' },
+  { k: 'coop', ico: 'people', short: 'Koop', name: 'Koop', desc: 'Mit Kollegen gegen Roboter-Wellen · nur im claude.ai-Link.' },
   { k: 'parkour', ico: 'boot', short: 'Parcours', name: 'Trick-Parcours', desc: 'Tricks üben · keine Gegner · alle Fähigkeiten.' }
 ];
 if (!MODES.some(m => m.k === settings.mode)) settings.mode = 'rand';
@@ -9377,7 +9492,7 @@ function renderLobby() {
   $('modeLbl').onclick = e => { if (e.target.closest('.lvOpen')) { campSel = null; menuTab = 'levels'; renderTabs(); return; } openModeWin(); };
   $('diffs').innerHTML = Object.keys(DIFFS).map(k => `<button data-k="${k}" class="${k === settings.diff ? 'sel' : ''}" title="${DIFFS[k].info}">${DIFFS[k].name}</button>`).join('');
   $('diffs').querySelectorAll('button').forEach(b => b.onclick = () => { settings.diff = b.dataset.k; saveSettings(); renderLobby(); });
-  $('diffs').hidden = settings.mode === 'mp' || settings.mode === 'tut';
+  $('diffs').hidden = settings.mode === 'mp' || settings.mode === 'coop' || settings.mode === 'tut';
   fillIcons($('tabPlay'));
 }
 (() => {
@@ -9399,6 +9514,14 @@ addEventListener('keydown', e => { if (e.code === 'Escape' && $('modeWin') && !$
 $('btnReady').onclick = () => {
   const m = settings.mode;
   if (m === 'tut') { startLevel(0, true); return; }
+  if (m === 'coop') {
+    if (!mpOk) { menuTab = 'mp'; renderTabs(); return; }
+    const count = {};
+    for (const p of mpLobby.peers()) { const w = p.presence && p.presence.where; if (typeof w === 'string' && /^coop-\d$/.test(w)) count[w] = (count[w] || 0) + 1; }
+    const best = Object.entries(count).sort((a, b) => b[1] - a[1])[0];
+    mpJoin(best ? best[0] : 'coop-' + (Math.random() * 5 | 0));
+    return;
+  }
   if (m === 'mp') {
     if (!mpOk) { menuTab = 'mp'; renderTabs(); return; }
     const count = {};
@@ -9527,6 +9650,15 @@ function applyCloud(d) {
 }
 // Neueste Version zuerst. Bei jedem Update oben einen Eintrag ergänzen.
 const PATCH = [
+  { v: 81, d: '07.12.2026', t: 'Koop-Modus', c: '#6ee07a', l: [
+    ['people', 'Koop', 'Mit Kollegen gegen alle Wellen'],
+    ['star', 'Start', 'Modus Koop · BEREIT · oder Mehrspieler-Tab'],
+    ['shield', 'Team', 'Kein Eigenbeschuss · Neueinstieg beim Team'],
+    ['skull', 'Gegner', 'Greifen den nächsten Spieler an'] ] },
+  { v: 80, d: '07.12.2026', t: 'Seilwerfer freischaltbar', c: '#d8a25a', l: [
+    ['hook', 'Seilwerfer', 'Neue Fähigkeit · Selten · aus Kisten'],
+    ['skull', 'Riesen', 'Seil gegen Riesen weiter für alle'],
+    ['gas', 'Gasreserve', 'Schaltet das Seil mit frei'] ] },
   { v: 79, d: '07.12.2026', t: 'Spielstand-Code', c: '#5ac8ff', l: [
     ['chest', 'Spielstand-Code', 'Fortschritt zwischen Seiten übertragen'],
     ['gear', 'So geht\'s', 'Optionen oder ☁-Chip · Kopieren · Einfügen · Laden'],
@@ -9682,7 +9814,7 @@ function frame(now) {
     updateGrenades(dt); updateProjs(dt * eTS());
     animWonders(runTime);
     for (const f of seasonFlags) { if (f.geometry.parameters.width > 1) f.rotation.x = Math.sin(runTime * 2.2 + f.position.x) * .12; else f.scale.y = .8 + Math.sin(runTime * 18 + f.position.x) * .25; }
-    for (const e of enemies) updateEnemy(e, dt * eTS());
+    for (const e of enemies) coEnemyTick(e, dt * eTS());
     enemies = enemies.filter(e => !e.removed);
     updateFlinch(dt); updateAmb(dt); updateShots(dt * eTS()); updateParts(dt); updateDebris(dt); updateItems(dt); updatePickups(dt); if (MODE() === 'zombie') updateZombieMode(dt); updateLoot(dt); updateInteract(dt); updateFx(dt);
     if (tutorial) updateTutorial(dt); else updateWaves(dt);
