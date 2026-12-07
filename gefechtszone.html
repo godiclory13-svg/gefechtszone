@@ -352,6 +352,10 @@
   @keyframes blink { 50% { opacity: .35; } }
   .co-btns { position: relative; display: flex; gap: 10px; z-index: 2; }
   .plist { display: flex; flex-direction: column; gap: 4px; }
+  .netIn { background: rgba(0,0,0,.35); border: 1px solid var(--line); color: #fff; font: inherit; font-size: 16px; padding: 8px 10px; flex: 1; min-width: 0; width: 100%; box-sizing: border-box; }
+  .netRow { display: flex; gap: 8px; align-items: center; }
+  .netCode { font-size: 44px; font-weight: 700; letter-spacing: 10px; text-align: center; color: var(--accent); padding: 6px 0; }
+  .netErr { color: #ff8a7a; }
   .pl { display: flex; align-items: center; gap: 10px; padding: 7px 10px; background: rgba(255,255,255,.03); border: 1px solid var(--line); font-size: 14px; }
   .pl > span:nth-child(2) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .pl .pw { color: var(--muted); font-size: 12px; white-space: nowrap; }
@@ -1160,6 +1164,7 @@
     <div class="logo">GEFECHTS<span>ZONE</span></div>
     <div class="tabs" role="tablist">
       <button data-tab="play" class="sel"><i class="ico" data-ico="house"></i>Lobby</button>
+      <button data-tab="mp"><i class="ico" data-ico="people"></i>PvP</button>
       <button data-tab="pass"><i class="ico" data-ico="star"></i>Season Pass<span id="passBadge"></span></button>
       <button data-tab="quests"><i class="ico" data-ico="scroll"></i>Aufträge<span id="questBadge"></span></button>
       <button data-tab="locker"><i class="ico" data-ico="shirt"></i>Spind</button>
@@ -8862,18 +8867,117 @@ let mpLastAttacker = null, mpEp = 0, mpWinT = 0, mpMapIdx = 0, mpRenderT = 0, mp
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const num = v => (typeof v === 'number' && isFinite(v) ? v : 0);
 const r2 = v => Math.round(v * 100) / 100;
-(async () => {
-  try {
-    if (!window.claude || typeof window.claude.use !== 'function') { mpStatus = 'off'; return; }
-    const [room, user] = await Promise.all([window.claude.use('room'), window.claude.use('user')]);
-    mpUser = user;
-    if (!room) { mpStatus = 'off'; renderMpIfOpen(true); return; }
-    mpLobby = room; mpOk = true; mpStatus = 'ok';
-    mpLobby.presence({ where: state === 'menu' ? 'menu' : 'solo' }).catch(() => {});
-    mpLobby.onPeers(ch => { mpResolveNames(ch.peers.map(p => p.by)); renderMpIfOpen(); }, () => { mpOk = false; mpStatus = 'off'; renderMpIfOpen(true); });
-    renderMpIfOpen(true);
-  } catch (e) { mpStatus = 'off'; renderMpIfOpen(true); }
-})();
+/* ---------- Netz-Raum per Einladungslink (PeerJS, läuft auch auf GitHub) ----------
+   Der Ersteller ist der Host. Alle schicken ihren Zustand an den Host, der Host verteilt die Liste an alle. */
+mpOk = true; mpStatus = 'ok';
+const NET_LIB = 'https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js', NET_PRE = 'gefechtszone-pvp-', NET_MAX = 8;
+let netLib = null, netLobby = null, netBusy = false, netMsg = '', netJoinCode = '';
+function netLoad() {
+  if (window.Peer) return Promise.resolve();
+  if (!netLib) netLib = new Promise((res, rej) => { const sc = document.createElement('script'); sc.src = NET_LIB; sc.onload = res; sc.onerror = () => { netLib = null; rej({ code: 'lib' }); }; document.head.appendChild(sc); });
+  return netLib;
+}
+function netNewCode() { const a = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; let c = ''; for (let i = 0; i < 5; i++) c += a[Math.random() * a.length | 0]; return c; }
+function netClean(n) { return String(n || '').replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 16) || 'Spieler'; }
+function netLink(code) { return location.href.split('#')[0].split('?')[0] + '#pvp=' + code; }
+function netRoom(code, host, map) {
+  return new Promise(async (resolve, reject) => {
+    try { await netLoad(); } catch (e) { reject(e); return; }
+    const pid = NET_PRE + code.toLowerCase();
+    let peer;
+    try { peer = host ? new Peer(pid, { debug: 0 }) : new Peer({ debug: 0 }); } catch (e) { reject({ code: 'peer' }); return; }
+    const R = { code, host, map: map | 0, peer, conns: {}, list: {}, seen: {}, me: null, myPr: {}, cbs: [], last: new Set(), closed: false, started: false, onDrop: null };
+    let opened = false;
+    const fail = c => { if (!opened) { opened = true; clearTimeout(to); try { peer.destroy(); } catch (e) {} reject({ code: c }); } else R.drop(c); };
+    const to = setTimeout(() => fail('timeout'), 15000);
+    R.peers = () => Object.keys(R.list).map(id => { const e = R.list[id]; mpNames['n:' + id] = netClean(e.n); return { peer: id, by: 'n:' + id, kind: 'viewer', isMe: id === R.me, sameTab: id === R.me, presence: (e.pr && typeof e.pr === 'object') ? e.pr : {} }; });
+    R.emit = () => {
+      const now = new Set(Object.keys(R.list)), left = [...R.last].filter(id => !now.has(id)).map(id => ({ peer: id }));
+      const changed = left.length || [...now].some(id => !R.last.has(id)); R.last = now;
+      if (!changed) return; const ps = R.peers(); R.cbs.forEach(f => { try { f({ peers: ps, left }); } catch (e) {} }); renderMpIfOpen(true);
+    };
+    R.onPeers = fn => { R.cbs.push(fn); };
+    R.presence = pr => { R.myPr = pr || {}; if (R.me && R.list[R.me]) { R.list[R.me].pr = R.myPr; R.list[R.me].n = myName(); } return Promise.resolve(); };
+    R.tick = () => {
+      if (R.closed) return;
+      if (host) {
+        const t = Date.now();
+        for (const id in R.conns) if (t - (R.seen[id] || t) > 9000) { try { R.conns[id].close(); } catch (e) {} delete R.conns[id]; delete R.list[id]; }
+        R.emit();
+        const msg = { t: 's', m: R.map, l: R.list };
+        for (const id in R.conns) { const c = R.conns[id]; if (c.open) try { c.send(msg); } catch (e) {} }
+      } else { const c = R.conns.h; if (c && c.open) try { c.send({ t: 'p', n: myName(), pr: R.myPr }); } catch (e) {} }
+    };
+    R.iv = setInterval(R.tick, 50);
+    R.leave = () => { if (!R.closed) { R.closed = true; clearInterval(R.iv); try { peer.destroy(); } catch (e) {} } return Promise.resolve(); };
+    R.drop = c => { if (R.closed) return; R.leave(); if (R.onDrop) R.onDrop(c); };
+    peer.on('error', e => fail(e && e.type || 'err'));
+    peer.on('disconnected', () => { if (!R.closed) try { peer.reconnect(); } catch (e) {} });
+    peer.on('open', id => {
+      R.me = id; R.list[id] = { n: myName(), pr: {} }; R.last = new Set([id]);
+      if (host) {
+        opened = true; clearTimeout(to); resolve(R);
+        peer.on('connection', c => {
+          c.on('open', () => {
+            if (Object.keys(R.conns).length >= NET_MAX - 1) { try { c.send({ t: 'full' }); } catch (e) {} setTimeout(() => c.close(), 300); return; }
+            R.conns[c.peer] = c; R.seen[c.peer] = Date.now(); R.list[c.peer] = { n: 'Spieler', pr: {} }; R.emit();
+          });
+          c.on('data', d => { if (!d || d.t !== 'p' || !R.conns[c.peer]) return; R.seen[c.peer] = Date.now(); const old = R.list[c.peer], nn = netClean(d.n), pr = (d.pr && typeof d.pr === 'object') ? d.pr : {}; R.list[c.peer] = { n: nn, pr }; if (old.n !== nn || !!(old.pr && old.pr.v) !== !!pr.v) renderMpIfOpen(true); });
+          c.on('close', () => { delete R.conns[c.peer]; delete R.list[c.peer]; R.emit(); });
+        });
+      } else {
+        const c = peer.connect(pid, { reliable: true, serialization: 'json' }); R.conns.h = c;
+        c.on('data', d => {
+          if (!d) return;
+          if (d.t === 'full') { fail('full'); return; }
+          if (d.t !== 's' || !d.l || typeof d.l !== 'object') return;
+          const mine = R.list[R.me]; R.list = {}; for (const k in d.l) if (k !== R.me && d.l[k]) R.list[k] = d.l[k]; R.list[R.me] = mine || { n: myName(), pr: R.myPr };
+          R.map = clamp(d.m | 0, 0, 4);
+          if (!opened) { opened = true; clearTimeout(to); resolve(R); }
+          R.emit();
+        });
+        c.on('close', () => fail('host'));
+        c.on('error', () => fail('conn'));
+      }
+    });
+  });
+}
+function netErrText(c) {
+  return ({ 'peer-unavailable': 'Raum nicht gefunden. Code prüfen oder der Ersteller hat den Raum geschlossen.', timeout: 'Keine Verbindung. Firmen-Netz oder Firewall blockiert vielleicht. Anderes Netz versuchen.', full: 'Raum ist voll (' + NET_MAX + ' Spieler).', lib: 'Mehrspieler-Bibliothek konnte nicht geladen werden. Internet prüfen.', host: 'Der Ersteller hat den Raum verlassen.', network: 'Netzwerkfehler. Nochmal versuchen.', 'browser-incompatible': 'Dein Browser unterstützt das nicht. Chrome oder Edge nehmen.' })[c] || 'Verbindung fehlgeschlagen (' + c + '). Nochmal versuchen.';
+}
+function netOnDrop(R) {
+  R.onDrop = c => {
+    if (netLobby === R) netLobby = null;
+    if (mpRoom === R) { netMsg = netErrText(c); toMenu(); menuTab = 'mp'; renderTabs(); }
+    else { netMsg = netErrText(c); renderMpIfOpen(true); }
+  };
+}
+async function netCreate() {
+  if (netBusy) return; netBusy = true; netMsg = ''; renderMp();
+  for (let i = 0; i < 3; i++) {
+    try { const R = await netRoom(netNewCode(), true, mpMapIdx); netOnDrop(R); netLobby = R; break; }
+    catch (e) { if (e.code !== 'unavailable-id' || i === 2) { netMsg = netErrText(e.code); break; } }
+  }
+  netBusy = false; renderMpIfOpen(true);
+}
+function netStart() {
+  const R = netLobby; if (!R) return;
+  netLobby = null; mpEnter(R);
+}
+async function netJoin(code) {
+  code = String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (code.length !== 5) { netMsg = 'Der Code hat 5 Zeichen.'; renderMp(); return; }
+  if (netBusy) return; netBusy = true; netMsg = ''; netJoinCode = code;
+  initAudio(); if (AC && AC.state === 'suspended') AC.resume();
+  renderMp();
+  try { const R = await netRoom(code, false, 0); netOnDrop(R); netBusy = false; if (location.hash) history.replaceState(null, '', location.href.split('#')[0]); mpEnter(R); }
+  catch (e) { netBusy = false; netMsg = netErrText(e.code); renderMpIfOpen(true); }
+}
+function netCancel() { if (netLobby) { netLobby.leave(); netLobby = null; } renderMp(); }
+addEventListener('load', () => {
+  const m = /^#pvp=([A-Za-z0-9]{5})$/.exec(location.hash);
+  if (m) { netJoinCode = m[1].toUpperCase(); if (state === 'menu') { menuTab = 'mp'; renderTabs(); } }
+});
 /* ---------- Koop: wer zuerst im Raum ist, steuert die Gegner ---------- */
 let mpCoop = false, coHost = false, coRole = '', coJt = 0, coDone = 0, coTgt = null, coBy = null, coNid = 0, coGhosts = {}, coDmg = {};
 let coSendT = 0, coHostPeer = null, coSnap = null, coLastRoom = '', coShotId = 0, coShots = [], coLastShot = 0, coWait = 0;
@@ -8992,38 +9096,46 @@ function renderMpIfOpen(force) {
   mpRenderT = now; renderMp();
 }
 function renderMp() {
-  const el = $('tabMp');
-  if (mpStatus === 'off') {
-    el.innerHTML = '<div class="why">Mehrspieler funktioniert nur, wenn das Spiel über den geteilten claude.ai-Link geöffnet wird und du angemeldet bist. In der heruntergeladenen HTML-Datei geht er nicht. Deine Kollegen brauchen ausserdem Zugriff auf den Link.</div>';
+  const el = $('tabMp'); if (!el) return;
+  const R = netLobby;
+  const nm = `<div class="sect">Dein Name</div><input id="netName" class="netIn" maxlength="16" value="${esc(myName())}">`;
+  if (R) {
+    const ps = R.peers();
+    el.innerHTML = `
+      <div class="sect">Raum ${esc(R.code)} · ${esc(LEVELS[R.map].name)}</div>
+      <div class="why">Schick deinen Kollegen diesen Link. Sie können auch im Mehrspieler-Tab den Code eingeben.</div>
+      <div class="netRow"><input id="netLinkIn" class="netIn" readonly value="${esc(netLink(R.code))}"><button class="primary sm" id="netCopy">Kopieren</button></div>
+      <div class="netCode">${esc(R.code)}</div>
+      <div class="sect">Im Raum (${ps.length} / ${NET_MAX})</div>
+      <div class="plist">${ps.map(p => `<div class="pl"><span class="dot on"></span><span>${esc(mpName(p))}${p.isMe ? ' <em class="stg">du</em>' : ''}</span><span class="pw">${p.isMe ? 'Host' : (p.presence && p.presence.v === 1 ? 'spielt' : 'verbunden')}</span></div>`).join('')}</div>
+      <div class="actions"><button id="netCancel">Raum schliessen</button><button class="primary" id="netGo">Match starten</button></div>
+      <div class="why">Wer später kommt, steigt direkt ins laufende Match ein. Halte <kbd>Tab</kbd> im Spiel, dort steht der Code auch.</div>`;
+    $('netCopy').onclick = () => { const i = $('netLinkIn'); i.select(); (navigator.clipboard ? navigator.clipboard.writeText(i.value) : Promise.reject()).catch(() => document.execCommand('copy')); $('netCopy').textContent = 'Kopiert ✓'; };
+    $('netCancel').onclick = netCancel; $('netGo').onclick = netStart;
     return;
   }
-  if (!mpOk) { el.innerHTML = '<div class="why">Verbinde mit dem Mehrspieler-Dienst …</div>'; return; }
-  const peers = mpLobby.peers(), matches = {};
-  for (const p of peers) { const w = p.presence && p.presence.where; if (typeof w === 'string' && /^(pvp|coop)-\d$/.test(w)) (matches[w] = matches[w] || []).push(p); }
   el.innerHTML = `
-    <div class="why"><b>Koop:</b> Zusammen gegen alle Wellen. <b>PvP:</b> Jeder gegen jeden mit deinen Kollegen. Wer zuerst ${MP_WIN} Abschüsse hat, gewinnt die Runde. Alle Waffen sind freigeschaltet, und die anderen sehen deine Skins. Halte <kbd>Tab</kbd> für die Rangliste.</div>
-    <div class="sect">Gerade online (${peers.length})</div>
-    <div class="plist">${peers.map(p => `<div class="pl"><span class="dot ${typeof p.presence.where === 'string' && p.presence.where.startsWith('pvp-') ? 'on' : ''}"></span><span>${esc(mpName(p))}${p.isMe && p.sameTab ? ' <em class="stg">du</em>' : ''}</span><span class="pw">${esc(whereText(p.presence.where))}</span></div>`).join('')}</div>
-    <div class="sect">Laufende Matches</div>
-    <div class="plist">${Object.keys(matches).length ? Object.entries(matches).map(([w, ps]) => `<div class="pl"><span>${w.startsWith('coop') ? 'Koop · ' : 'PvP · '}${esc(LEVELS[+w.split('-')[1]].name)}</span><span class="pw">${ps.length} ${ps.length === 1 ? 'Spieler' : 'Spieler'}</span><button class="primary sm" data-join="${w}">Beitreten</button></div>`).join('') : '<div class="why">Gerade läuft kein Match. Starte eins, deine Kollegen sehen es hier.</div>'}</div>
-    <div class="sect">Neues Match · Karte wählen</div>
+    <div class="why"><b>PvP:</b> Jeder gegen jeden. Erster mit ${MP_WIN} Abschüssen gewinnt. Bis ${NET_MAX} Spieler. Alle Waffen frei. <kbd>Tab</kbd> = Rangliste.</div>
+    ${nm}
+    <div class="sect">Beitreten · Code oder Link</div>
+    <div class="netRow"><input id="netCodeIn" class="netIn" maxlength="5" placeholder="CODE" value="${esc(netJoinCode)}" style="text-transform:uppercase;letter-spacing:4px"><button class="primary" id="netJoinBtn">${netBusy ? 'Verbinde …' : 'Beitreten'}</button></div>
+    <div class="sect">Raum erstellen · Karte</div>
     <div class="seg mapseg">${LEVELS.slice(0, 5).map((L, i) => `<button data-map="${i}" class="${i === mpMapIdx ? 'sel' : ''}">${L.name}</button>`).join('')}</div>
-    <div class="actions"><button class="primary" id="mpCoopGo">Koop starten</button><button class="primary" id="mpStart">PvP starten</button></div>
-    <div class="why" id="mpErr"></div>`;
+    <div class="actions"><button class="primary" id="netNew">${netBusy ? 'Verbinde …' : 'Raum erstellen'}</button></div>
+    <div class="why netErr" id="mpErr">${esc(netMsg)}</div>`;
+  $('netName').onchange = () => { settings.netName = netClean($('netName').value); saveSettings(); renderMp(); };
   el.querySelectorAll('[data-map]').forEach(b => b.onclick = () => { mpMapIdx = +b.dataset.map; renderMp(); });
-  el.querySelectorAll('[data-join]').forEach(b => b.onclick = () => mpJoin(b.dataset.join));
-  $('mpStart').onclick = () => mpJoin('pvp-' + mpMapIdx);
-  $('mpCoopGo').onclick = () => mpJoin('coop-' + mpMapIdx);
+  $('netNew').onclick = netCreate;
+  $('netJoinBtn').onclick = () => netJoin($('netCodeIn').value);
+  $('netCodeIn').onkeydown = e => { if (e.key === 'Enter') netJoin($('netCodeIn').value); };
 }
-async function mpJoin(name) {
-  if (!mpOk || !/^(pvp|coop)-\d$/.test(name)) return;
-  initAudio(); if (AC && AC.state === 'suspended') AC.resume();
+function mpEnter(R) {
+  if (mp) mpLeave();
   lock();
-  try { mpRoom = await mpLobby.join(name); }
-  catch (e) { const er = $('mpErr'); if (er) er.textContent = 'Beitreten hat nicht geklappt (' + (e && e.code || 'Fehler') + '). Versuch es gleich nochmal.'; return; }
-  mpRoomName = name; mp = true; mpCoop = name.startsWith('coop'); coJt = Date.now(); coHost = false; coRole = ''; coHostPeer = null; coGhosts = {}; coDmg = {}; coDone = 0; coShots = []; coLastShot = 0; coSnap = null; coWait = 1.5; mpSeen = {}; mpKills = 0; mpDeaths = 0; mpEp = 0; mpDead = false; mpLastAttacker = null; mpWinT = 0; mpEv = [];
-  mpRoom.onPeers(ch => { for (const p of ch.left) mpRemoveAvatar(p.peer); mpResolveNames(ch.peers.map(p => p.by)); });
-  startLevel(+name.split('-')[1], false);
+  mpRoom = R; mpRoomName = 'pvp-' + R.map; mp = true; mpCoop = false; coJt = Date.now(); coHost = false; coRole = ''; coHostPeer = null; coGhosts = {}; coDmg = {}; coDone = 0; coShots = []; coLastShot = 0; coSnap = null; mpSeen = {}; mpKills = 0; mpDeaths = 0; mpEp = 0; mpDead = false; mpLastAttacker = null; mpWinT = 0; mpEv = [];
+  R.onPeers(ch => { for (const p of ch.left) mpRemoveAvatar(p.peer); });
+  netMsg = '';
+  startLevel(R.map, false);
 }
 function mpOnStart(li) {
   if (mpCoop) { coOnStart(li); return; }
@@ -9035,7 +9147,7 @@ function mpOnStart(li) {
   if (mpLobby) mpLobby.presence({ where: mpRoomName }).catch(() => {});
 }
 function mpLeave() {
-  if (mpRoom) mpRoom.leave().catch(() => {});
+  if (mpRoom) mpRoom.leave();
   for (const id in mpAvatars) mpRemoveAvatar(id);
   mpRoom = null; mp = false; mpDead = false; mpRoomName = ''; mpCoop = false; coHost = false; coRole = ''; coTgt = null; coGhosts = {}; coDmg = {};
 }
@@ -9188,7 +9300,7 @@ function mpScoreboard() {
   const rows = [{ n: 'Du', k: mpKills, d: mpDeaths, me: true }];
   for (const id in mpAvatars) { const a = mpAvatars[id]; if (a.ep === mpEp) rows.push({ n: mpName(a.p), k: a.k, d: a.d }); }
   rows.sort((x, y) => y.k - x.k || x.d - y.d);
-  el.innerHTML = `<div class="bh"><span>Spieler</span><span>Abschüsse</span><span>Tode</span></div>` + rows.map(r => `<div class="${r.me ? 'me' : ''}"><span>${esc(r.n)}</span><span>${r.k}</span><span>${r.d}</span></div>`).join('');
+  el.innerHTML = (mpRoom && mpRoom.code ? `<div class="bh"><span>Raum ${esc(mpRoom.code)}</span><span></span><span></span></div>` : '') + `<div class="bh"><span>Spieler</span><span>Abschüsse</span><span>Tode</span></div>` + rows.map(r => `<div class="${r.me ? 'me' : ''}"><span>${esc(r.n)}</span><span>${r.k}</span><span>${r.d}</span></div>`).join('');
 }
 
 /* ---------- Lobby ---------- */
@@ -9363,13 +9475,13 @@ const MODES = [
   { k: 'knife', ico: 'knife', short: 'Messer', name: 'Messer-Arena', desc: 'Nur Nahkampf · schneller und stärker.' },
   { k: 'daily', ico: 'star', short: 'Täglich', name: 'Tagesherausforderung', get desc() { const D0 = dailyDef(); return (MODES.find(m => m.k === D0.base) || {}).name + ' · Mutator ' + D0.mut.name + ' · gleiche Karte für alle'; } },
   { k: 'tut', ico: 'target', short: 'Training', name: 'Training', desc: 'Steuerung lernen.' },
-  { k: 'coop', ico: 'people', short: 'Koop', name: 'Koop', desc: 'Mit Kollegen gegen Roboter-Wellen · nur im claude.ai-Link.' },
+  { k: 'pvp', ico: 'people', short: 'PvP', name: 'PvP mit Freunden', desc: 'Raum erstellen · Link schicken · jeder gegen jeden.' },
   { k: 'parkour', ico: 'boot', short: 'Parcours', name: 'Trick-Parcours', desc: 'Tricks üben · keine Gegner · alle Fähigkeiten.' }
 ];
 if (!MODES.some(m => m.k === settings.mode)) settings.mode = 'rand';
 function myName() {
   if (cloud && cloud.name) return cloud.name;
-  try { const me = mpLobby && mpLobby.peers().find(p => p.isMe && p.sameTab); if (me && mpNames[me.by]) return mpNames[me.by]; } catch (e) {}
+  if (settings.netName) return settings.netName;
   return 'Soldat';
 }
 
@@ -9492,7 +9604,7 @@ function renderLobby() {
   $('modeLbl').onclick = e => { if (e.target.closest('.lvOpen')) { campSel = null; menuTab = 'levels'; renderTabs(); return; } openModeWin(); };
   $('diffs').innerHTML = Object.keys(DIFFS).map(k => `<button data-k="${k}" class="${k === settings.diff ? 'sel' : ''}" title="${DIFFS[k].info}">${DIFFS[k].name}</button>`).join('');
   $('diffs').querySelectorAll('button').forEach(b => b.onclick = () => { settings.diff = b.dataset.k; saveSettings(); renderLobby(); });
-  $('diffs').hidden = settings.mode === 'mp' || settings.mode === 'coop' || settings.mode === 'tut';
+  $('diffs').hidden = settings.mode === 'pvp' || settings.mode === 'tut';
   fillIcons($('tabPlay'));
 }
 (() => {
@@ -9514,22 +9626,7 @@ addEventListener('keydown', e => { if (e.code === 'Escape' && $('modeWin') && !$
 $('btnReady').onclick = () => {
   const m = settings.mode;
   if (m === 'tut') { startLevel(0, true); return; }
-  if (m === 'coop') {
-    if (!mpOk) { menuTab = 'mp'; renderTabs(); return; }
-    const count = {};
-    for (const p of mpLobby.peers()) { const w = p.presence && p.presence.where; if (typeof w === 'string' && /^coop-\d$/.test(w)) count[w] = (count[w] || 0) + 1; }
-    const best = Object.entries(count).sort((a, b) => b[1] - a[1])[0];
-    mpJoin(best ? best[0] : 'coop-' + (Math.random() * 5 | 0));
-    return;
-  }
-  if (m === 'mp') {
-    if (!mpOk) { menuTab = 'mp'; renderTabs(); return; }
-    const count = {};
-    for (const p of mpLobby.peers()) { const w = p.presence && p.presence.where; if (typeof w === 'string' && /^pvp-\d$/.test(w)) count[w] = (count[w] || 0) + 1; }
-    const best = Object.entries(count).sort((a, b) => b[1] - a[1])[0];
-    mpJoin(best ? best[0] : 'pvp-' + (Math.random() * 5 | 0));
-    return;
-  }
+  if (m === 'pvp') { menuTab = 'mp'; renderTabs(); return; }
   if (m === 'rand') { startCamp(campProg().u - 1); return; }
   startMode(m);
 };
@@ -9650,6 +9747,12 @@ function applyCloud(d) {
 }
 // Neueste Version zuerst. Bei jedem Update oben einen Eintrag ergänzen.
 const PATCH = [
+  { v: 82, d: '07.12.2026', t: 'PvP per Einladung', c: '#ff6a4a', l: [
+    ['people', 'Raum', 'Mehrspieler-Tab · Raum erstellen · 5-Zeichen-Code'],
+    ['star', 'Link', 'Link kopieren und schicken · Kollegen klicken und sind drin'],
+    ['gun', 'PvP', 'Bis 8 Spieler · Erster mit 20 Abschüssen'],
+    ['shield', 'GitHub', 'Läuft jetzt auch auf GitHub · kein Claude nötig'],
+    ['skull', 'Koop', 'Koop-Modus entfernt'] ] },
   { v: 81, d: '07.12.2026', t: 'Koop-Modus', c: '#6ee07a', l: [
     ['people', 'Koop', 'Mit Kollegen gegen alle Wellen'],
     ['star', 'Start', 'Modus Koop · BEREIT · oder Mehrspieler-Tab'],
