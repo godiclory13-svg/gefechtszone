@@ -1164,14 +1164,12 @@
     <div class="logo">GEFECHTS<span>ZONE</span></div>
     <div class="tabs" role="tablist">
       <button data-tab="play" class="sel"><i class="ico" data-ico="house"></i>Lobby</button>
-      <button data-tab="mp"><i class="ico" data-ico="people"></i>PvP</button>
       <button data-tab="pass"><i class="ico" data-ico="star"></i>Season Pass<span id="passBadge"></span></button>
       <button data-tab="quests"><i class="ico" data-ico="scroll"></i>Aufträge<span id="questBadge"></span></button>
       <button data-tab="locker"><i class="ico" data-ico="shirt"></i>Spind</button>
       <button data-tab="shelter"><i class="ico" data-ico="barrel"></i>Unterschlupf</button>
       <button data-tab="chests"><i class="ico" data-ico="chest"></i>Kisten<span id="chestBadge"></span></button>
       <button data-tab="shop"><i class="ico" data-ico="coin"></i>Shop</button>
-      <button data-tab="lb"><i class="ico" data-ico="people"></i>Bestenliste</button>
       <button data-tab="settings"><i class="ico" data-ico="gear"></i>Optionen</button>
     </div>
     <div id="coinChip" title="Münzen"><i class="ico" data-ico="coin"></i><b id="coinN">0</b></div>
@@ -9040,7 +9038,7 @@ async function netJoin(code) {
 function netCancel() { if (netLobby) { netLobby.leave(); netLobby = null; } renderMp(); }
 addEventListener('load', () => {
   const m = /^#pvp=([A-Za-z0-9]{5})$/.exec(location.hash);
-  if (m) { netJoinCode = m[1].toUpperCase(); if (state === 'menu') { menuTab = 'mp'; renderTabs(); } }
+  // Mehrspieler vorerst deaktiviert (kommt später wieder)
 });
 /* ---------- Koop: wer zuerst im Raum ist, steuert die Gegner ---------- */
 let mpCoop = false, coHost = false, coRole = '', coJt = 0, coDone = 0, coTgt = null, coBy = null, coNid = 0, coGhosts = {}, coDmg = {};
@@ -9539,7 +9537,6 @@ const MODES = [
   { k: 'knife', ico: 'knife', short: 'Messer', name: 'Messer-Arena', desc: 'Nur Nahkampf · schneller und stärker.' },
   { k: 'daily', ico: 'star', short: 'Täglich', name: 'Tagesherausforderung', get desc() { const D0 = dailyDef(); return (MODES.find(m => m.k === D0.base) || {}).name + ' · Mutator ' + D0.mut.name + ' · gleiche Karte für alle'; } },
   { k: 'tut', ico: 'target', short: 'Training', name: 'Training', desc: 'Steuerung lernen.' },
-  { k: 'pvp', ico: 'people', short: 'PvP', name: 'PvP mit Freunden', desc: 'Raum erstellen · Link schicken · jeder gegen jeden.' },
   { k: 'parkour', ico: 'boot', short: 'Parcours', name: 'Trick-Parcours', desc: 'Tricks üben · keine Gegner · alle Fähigkeiten.' }
 ];
 if (!MODES.some(m => m.k === settings.mode)) settings.mode = 'rand';
@@ -9811,6 +9808,10 @@ function applyCloud(d) {
 }
 // Neueste Version zuerst. Bei jedem Update oben einen Eintrag ergänzen.
 const PATCH = [
+  { v: 84, s: 1, d: '09.12.2026', t: 'Aufgeräumt', c: '#9aa4ae', l: [
+    ['people', 'Bestenliste', 'Entfernt'],
+    ['gun', 'PvP', 'Vorerst entfernt · kommt später wieder'],
+    ['scroll', 'Version', 'Neue Nummern · v1.84 = Saison 1, Update 84'] ] },
   { v: 83, d: '07.12.2026', t: 'Mehr FPS', c: '#5aff8a', l: [
     ['gear', 'Welt', 'Feste Teile zusammengefasst · weniger Zeichenaufrufe'],
     ['star', 'Lampen', 'Nur die 4 nächsten Lampen leuchten aktiv'],
@@ -9883,14 +9884,14 @@ const PATCH = [
     ['people', 'Zombie-Stadt', 'Labore · Safehouses · Horden · Infektion 1–4']
   ] }
 ];
-const GZ_VER = PATCH[0].v;
+const GZ_VER = PATCH[0].v, verStr = p => 'v' + (p.s || 1) + '.' + p.v;
 function showPatch(force) {
   if (!force && (pass.seenVer || 0) >= GZ_VER) return;
   const old = force ? 0 : (pass.seenVer || 0), list = PATCH.filter(p => force || p.v > old).slice(0, force ? 6 : 3);
   if (!list.length) return;
   let el = $('patchBox'); if (!el) { el = document.createElement('div'); el.id = 'patchBox'; document.body.appendChild(el); }
-  el.innerHTML = `<div class="pbWin"><div class="pbHead"><span class="pbHi">${icoSVG('scroll')}</span><b>UPDATE</b><em>v${GZ_VER}</em><button id="pbX" title="Schliessen · Esc">✕</button></div>
-    <div class="pbBody">${list.map(p => `<div class="pbV" style="--c:${p.c}"><div class="pbT"><b>v${p.v}</b><span>${p.t}</span><i>${p.d}</i></div>
+  el.innerHTML = `<div class="pbWin"><div class="pbHead"><span class="pbHi">${icoSVG('scroll')}</span><b>UPDATE</b><em>${verStr(PATCH[0])}</em><button id="pbX" title="Schliessen · Esc">✕</button></div>
+    <div class="pbBody">${list.map(p => `<div class="pbV" style="--c:${p.c}"><div class="pbT"><b>${verStr(p)}</b><span>${p.t}</span><i>${p.d}</i></div>
       ${p.l.map(([ic, a, b]) => `<div class="pbL"><span class="pbI">${icoSVG(ic)}</span><b>${a}</b><em>${b}</em></div>`).join('')}</div>`).join('')}</div>
     <button class="primary" id="pbOk">LOS GEHT'S</button></div>`;
   el.hidden = false;
